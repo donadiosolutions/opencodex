@@ -30,6 +30,7 @@ import { recordAttemptRequestedEffort } from "../request-log";
 import { bindLinkTurnChild, failLinkTurnExpansion, markLinkTurnMissing, observeLinkTurnExpansion } from "../link-turn";
 import { isRequestExecutionBudget } from "../../lib/request-execution-budget";
 import { comboExecutionBudgetPolicy, comboTargetSendBudget, deriveSendBudgetScope } from "./combo-send-budget";
+
 import type { OcxComboDefaultEffort, OcxConfig, OcxUsage } from "../../types";
 import type { RequestLogContext } from "../request-log";
 import type { HandleResponsesOptions, ResponsesDispatchers, ConsumedComboFailure } from "./core-options";
@@ -173,6 +174,7 @@ import { clientWireOf } from "../inference/client-wire";
 import { resolveContextPrincipal } from "../auth-cors";
 
 export { COMBO_TARGET_BASE_SENDS, comboExecutionBudgetPolicy, comboTargetSendBudget, deriveSendBudgetScope } from "./combo-send-budget";
+
 
 /** Dispatch a Responses combo within its shared send budget and preserve terminal child failures. */
 export async function executeComboResponses(
@@ -1708,6 +1710,7 @@ export async function executeComboResponses(
         malformedResponseFormat: failure.malformedResponseFormat,
         openRouterOpaque400: failure.openRouterOpaque400,
         unofferedToolCallRefusal: failure.unofferedToolCallRefusal,
+        undeclaredToolCallRefusal: failure.undeclaredToolCallRefusal,
         providerModerationRefusal: failure.providerModerationRefusal,
         providerIntakeRefusal: failure.providerIntakeRefusal,
         // The adapter the failed leg actually resolved: a configured `kiro` provider can route a
@@ -1796,6 +1799,7 @@ export async function executeComboResponses(
       malformedResponseFormat: failure.malformedResponseFormat,
       openRouterOpaque400: failure.openRouterOpaque400,
       unofferedToolCallRefusal: failure.unofferedToolCallRefusal,
+      undeclaredToolCallRefusal: failure.undeclaredToolCallRefusal,
       providerModerationRefusal: failure.providerModerationRefusal,
     });
     const failedTargetKey = targetKey(pick.target);

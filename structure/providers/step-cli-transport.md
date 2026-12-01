@@ -38,8 +38,15 @@ the pool closes the session after a failed acknowledgement. A
 Changing the catalog while returning a held result closes the session. Abandoning a held call
 detaches its owner, interrupts it and confirms its input end before registering a replacement turn.
 An unrelated tool result leaves the original held call available unless a fresh user message follows it.
-A matching result followed by a fresh user message is refused with the hold intact. The client
-submits the result first and sends the new message in a separate request once the query completes.
+A matching result followed by steering text is delivered successfully, then the text is queued on the
+same query. This avoids reporting a completed side effect as failed or dropping the user's instruction.
+An empty user follow-up returns `step_cli_no_user_text` and preserves the hold for a matching result.
+Restored Responses history supplies neither replacement text nor an answer to a held call.
+The parser marks where current input starts in parsed history. Removing hosted-search pairs adjusts that position;
+retaining the pairs keeps their generated results out of held-call matching. A new result can resume the call without user text.
+When no current user text exists and no live owned conversation can accept a tool result, the adapter
+returns `step_cli_no_user_text` before preparing a StepCode session. A missing owned continuation with
+current user text or a current tool result returns `step_cli_conversation_expired`.
 After acquiring the conversation lock, a cancelled turn leaves held state untouched. Cancellation
 also stops new query starts, busy retries and input that has yet to be sent. An abandoned running
 turn closes its session even when interruption fails. The pool retains a failed cleanup receipt
@@ -51,8 +58,15 @@ permission denials.
 
 `session-pool.ts` latches shutdown before awaiting sessions and in-flight opens. The pool owns
 each session before workspace setup, so shutdown can close an opening session before it spawns.
-At eight owned sessions a home pool refuses new conversations with retryable `step_cli_pool_full`.
-Existing handles and coalesced opens still work. Only confirmed cleanup releases capacity.
+Each home pool admits eight sessions total. The per-principal share applies only under contention:
+a principal alone in the pool may fill all eight, but once any session belongs to another owner, a
+new open is refused when its principal already owns four across threads and provider rows. Requests
+without an admitted principal count as one owner for this share. Each still opens its own private
+session. Sessions opened before contention are never evicted to restore the share. At either limit the pool refuses a new
+conversation with retryable `step_cli_pool_full`. Existing handles and coalesced opens still work.
+Opening and quarantined sessions count toward both limits. Only confirmed cleanup releases capacity.
+A fresh session requires user text. A turn containing only a tool result can join its existing or
+opening conversation, where the conversation lock and held-call checks decide whether it resumes.
 The pool retains ownership of adapter, idle-timer and sweep closes until termination is
 confirmed. Shutdown drains those receipts and propagates failures.
 Closing handles refuse replacement. Session close is idempotent and clears held-request timers.

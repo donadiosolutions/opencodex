@@ -39,6 +39,7 @@ import {
   type ProviderEgressBinding,
 } from "../../lib/provider-egress";
 import { redactSecretString } from "../../lib/redact";
+import { inheritTlsContextProof, isTlsContextTransparentExecutor, markTlsContextTransparentExecutor } from "../../lib/tls-context-proof";
 import { outboundCredentials } from "../../lib/outbound-credential-registry";
 import { compressUpstreamRequestBody, isCanonicalCodexResponsesUrl } from "./request-compression";
 import { redeemOutboundTurnState, TURN_STATE_BINDING_INIT, turnStateBinding } from "../turn-state-handles";
@@ -155,10 +156,10 @@ export function wantsFreshConnection(
   if (!hostsEnv) return false;
   try {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const host = new URL(rawUrl).hostname.toLowerCase();
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.$/, "");
     const targets = hostsEnv
       .split(",")
-      .map(h => h.trim().toLowerCase().replace(/^\.+/, ""))
+      .map(h => h.trim().toLowerCase().replace(/^\.+/, "").replace(/\.$/, ""))
       .filter(Boolean);
     for (const target of targets) {
       if (host === target || host.endsWith(`.${target}`)) return true;
@@ -242,6 +243,21 @@ export function sendWithConnectionPolicy(
   // retry and HTTP fallback re-enters here with the caller's original string, so each send derives
   // its own coded bytes; `headers` is already this send's private copy.
   const target = input instanceof Request ? input.url : String(input);
+  const classicalTlsHosts = process.env.OCX_TLS_CLASSICAL_GROUPS_HOSTS;
+  const classicalTls = classicalTlsHosts && wantsFreshConnection(input, classicalTlsHosts)
+    && new URL(target).protocol === "https:";
+  const requestTls = (init as BunFetchRequestInit | undefined)?.tls;
+  if (classicalTls && (init as BunFetchRequestInit | undefined)?.session && !requestTls) {
+    return Promise.reject(new Error("Cannot apply classical TLS groups to a FetchSession without explicit request TLS settings"));
+  }
+  const providerTransport = egress?.provider as { fetch?: unknown; tlsProfile?: unknown } | undefined;
+  if (classicalTls && (
+    !isTlsContextTransparentExecutor(physicalFetch)
+    || (typeof providerTransport?.fetch === "function" && !isTlsContextTransparentExecutor(providerTransport.fetch))
+    || providerTransport?.tlsProfile !== undefined
+  )) {
+    return Promise.reject(new Error("Cannot apply classical TLS groups to a custom provider transport"));
+  }
   const body = init?.body;
   const compressed = compressUpstreamRequestBody(target, body, headers);
   if (compressed) {
@@ -257,6 +273,7 @@ export function sendWithConnectionPolicy(
     headers,
     redirect: "manual",
     ...(fresh ? { keepalive: false } : {}),
+    ...(classicalTls ? { tls: { ...(init as BunFetchRequestInit | undefined)?.tls, ecdhCurve: "X25519:P-256:P-384" } } : {}),
     ...egressInit,
     ...(decide || redirectedToLoopback ? { [EGRESS_DECIDED]: true } : {}),
     ...{ [UPSTREAM_REWRITTEN]: true },
@@ -434,6 +451,7 @@ export function providerFetch(
     { preconnect: globalThis.fetch.preconnect?.bind(globalThis.fetch) },
   ) as typeof globalThis.fetch);
   markPassiveKeyTransparent(configuredFetch);
+  markTlsContextTransparentExecutor(configuredFetch);
   const base = customExecutor ?? configuredFetch;
   const transport = options.providerName ? providerTlsFetch(options.providerName, provider, base) : base;
   const preconnect = (...args: Parameters<typeof globalThis.fetch.preconnect>): void => {
@@ -443,6 +461,23 @@ export function providerFetch(
   const onHttpDispatch = (): void => {
     try { options.onTransport?.("http"); } catch { /* telemetry is observational */ }
   };
+  // Rebuilt dispatches must use the same physical-send boundary as ordinary HTTP sends.
+  // Return the original 3xx so the response owner retains its retry/health/relay contract.
+  //
+  // Marked transparent because it forwards its init to a transport that honours the proxy
+  // option. Leaving it unmarked would make an ordinary configured provider refuse its own route
+  // on every overridden path, after the attempt had already been recorded — an override selects
+  // `provider.fetch ?? execute`, and `execute` is this wrapper. It still carries the binding, so
+  // an override that simply calls it gets the route decided rather than dropped; an override
+  // that decided for itself has already marked the init and this pass defers to that decision.
+  const dispatch = markEgressTransparentExecutor(Object.assign(
+    (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) =>
+      sendWithConnectionPolicy(transport, input, init, egressBinding),
+    { preconnect },
+  ) as typeof globalThis.fetch);
+  inheritPassiveKeyProof(dispatch, transport);
+  inheritTlsContextProof(dispatch, transport);
+
   const httpFetch = Object.assign(
     async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit,
       reacquirePacing?: (provider: OcxProviderConfig, modelId?: string) => Promise<void>,
@@ -505,6 +540,7 @@ export function providerFetch(
         { preconnect },
       ) as typeof globalThis.fetch);
       inheritPassiveKeyProof(dispatch, transport);
+      inheritTlsContextProof(dispatch, transport);
       if (override) return override(input, dispatchInit, dispatch, noteHttpDispatch, reacquirePacing);
       return dispatch(input, dispatchInit);
     },
@@ -652,6 +688,8 @@ export function providerFetch(
     unpacedFetch: markPhysicalSendReceiptExecutor(Object.assign(unpaced, { preconnect }) as typeof globalThis.fetch),
   });
   markEgressTransparentExecutor(paceAware as unknown as typeof globalThis.fetch);
+  inheritTlsContextProof(paceAware as unknown as typeof globalThis.fetch, transport);
+  inheritTlsContextProof(paceAware.unpacedFetch, transport);
   if (customExecutor === undefined && transport === base && !options.dispatchOverride) bindProviderSocketRoute(paceAware, providerName, provider);
   const { onPhysicalDispatch, dispatchOverride, beforeDispatch, accountAutoPause, ...supportOptions } = options;
   if (onPhysicalDispatch || dispatchOverride || beforeDispatch || accountAutoPause) {

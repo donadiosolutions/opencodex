@@ -85,7 +85,7 @@ process enumeration, including when WinSW is stopped, so ancestry and stray-wrap
 are checked before a stop can be confirmed. Admission then compares the time left on the
 caller's deadline, which already excludes these first steps, with the worst case still to come,
 and returns `unverified-budget` without changing anything when it does not fit. It binds, ends
-the task's verified running instances (2 s for proof and stop together) or stops WinSW (a
+the task's verified running instances (normally 2 s for proof and stop together) or stops WinSW (a
 2 s stop command and an SCM poll capped at `<stoptimeout>` + 2 s), terminates bound survivors
 deepest first, waits on the bind-time watches (terminates and wait share 3 s), and reads the
 manager state once (1 s). Denied stops every further step. A cap overrun is `unknown`. A wrapper or
@@ -118,7 +118,9 @@ For the Korean Scheduler status, `사용 안 함` (disabled) proves inactivity a
 (queued) remains active because that instance can still start.
 
 Each step that asks the machine runs under a cap that races a timer and rechecks the elapsed time
-on the injected clock. The Scheduler proof-time authorization shares the 2 s task-end cap.
+on the injected clock. Scheduler installation can spend unused time from its own 5 s bind enumeration
+on the proof and stop, up to 4 s total for that step. Binding and pre-command authorization consume
+that allowance as they run. A reused snapshot contributes nothing. Admission still reserves the same total.
 Opening bind-time watches and the other authorization calls have no individual cap. Authorization
 before terminating a wrapper spends time from the shared 3 s terminate-and-wait window. Part A has no
 overall cap either, so a caller with a tighter bound than the sum of the caps (the `/api/stop`
@@ -182,7 +184,7 @@ objects. The final manager-state probe treats both running and queued tasks as a
 [Instance stop protocol](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-tsch/b3572584-8727-441f-83e6-9b02101ea7f4)
 
 The task's running state is read from `schtasks /query /fo CSV`. The status words observed from shipped
-zh-CN, ko-KR, and ja-JP resources are recognized there, because a cold `Get-ScheduledTask` takes
+zh-CN, zh-TW, ko-KR, and ja-JP resources are recognized there, because a cold `Get-ScheduledTask` takes
 1.6 s to 4.9 s (#8863) and cannot finish inside the 1 s cap. Any other localized word (French `Prêt`, for example) falls back to the numeric `TASK_STATE` read through the `Schedule.Service` COM object, which needs no module import (about 0.3 s including PowerShell startup on the reporting host): 2 and 4 (queued, running) are active, 1 and 3 (disabled, ready) are stopped, and a failed, timed-out or other value stays unknown.
 The instance stop maps an access-denied HRESULT to `denied`. A running WinSW service is only this home's manager
 when `sc qc` shows a `BINARY_PATH_NAME` naming this installation's WinSW executable, the same

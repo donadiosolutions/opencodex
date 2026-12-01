@@ -53,6 +53,8 @@ Its raw leg, reconstruction and appended replay history use independent local co
 charged to the request translator budget when supplied by delivery or empty-completion retry.
 These charges do not borrow the bridge's WeakMap event leases or the parser's call leases.
 
+ACP host-tool capture applies the [adapter's depth and value-count limits](../adapters/registry.md) with the iterative JSON byte counter before serializing arguments for the host.
+
 Native Ollama late-output attribution uses `src/lib/json-byte-size.ts` to count the
 parts as one JSON string before constructing its caption. The exact count includes
 one pair of quotes, escaping, UTF-8 and surrogate pairs spanning parts, without a

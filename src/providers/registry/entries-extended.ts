@@ -1325,22 +1325,27 @@ export const PROVIDER_REGISTRY_EXTENDED: readonly ProviderRegistryEntry[] = [
     note: "Sionic AI's OpenAI-compatible gateway. Public live discovery lists active models served on Chat Completions (plus pinned Responses-only rows), with Sionic-served ultrafast models first. The public catalog cannot validate keys.",
   },
   {
-    // Public contract checked 2026-11-26 without a key: https://runapi.co/api/pricing lists 208
-    // models with their supported endpoints (Chat Completions on 200, Responses on 53, Anthropic
-    // Messages on 37); /v1/models and /v1/chat/completions answer 401 without a token. runapi.co is
-    // canonical; runapi.host serves the same deployment as a mirror for mainland-China access.
+    // RunAPI asked on 2026-11-29 for https://runapi.host/v1 as the preset base URL and for live
+    // /v1/models discovery instead of a pinned list. Checked 2026-11-30 without a key:
+    // https://runapi.host/v1/models answers 401, as does the older https://runapi.co/v1/models,
+    // which stays usable as an alternate domain. Supported formats vary by model: OpenAI Chat
+    // Completions, OpenAI Responses and Anthropic Messages. Chat is the broad default wire (the
+    // 2026-11-26 public pricing catalog listed Chat Completions on 200 of 208 models).
     // Standard sponsor under SPONSORS.md (agreement dated 2026-11-25). Pins the row in the picker
-    // and adds the chip; nothing about routing, discovery or defaults changes.
+    // and adds the chip; nothing about routing, discovery or defaults changes. The sponsor and
+    // dashboard links carry RunAPI's referral parameter, like TokenLab's.
     id: "runapi",
     label: "RunAPI",
     adapter: "openai-chat",
-    baseUrl: "https://runapi.co/v1",
+    baseUrl: "https://runapi.host/v1",
+    // Providers saved against the preset's first base URL keep this row's metadata.
+    destinationAliases: [{ baseUrl: "https://runapi.co/v1", adapter: "openai-chat" }],
     authKind: "key",
-    dashboardUrl: "https://runapi.co",
-    sponsor: { tier: "standard", url: "https://runapi.co" },
+    dashboardUrl: "https://runapi.host/register?aff=5RJC",
+    sponsor: { tier: "standard", url: "https://runapi.host/register?aff=5RJC" },
     liveModels: true,
     preserveCustomDestination: true,
-    note: "Unified AI API gateway with a 200+ model catalog; this preset uses OpenAI Chat Completions, which most catalog models support. Use a RunAPI key; live discovery lists the models that key can use.",
+    note: "Unified AI API gateway with a 200+ model catalog. RunAPI supports OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, varying by model; this preset uses OpenAI Chat Completions, which most catalog models support. Use a RunAPI key; live discovery lists the models that key can use.",
   },
   {
     // Public contract checked 2026-09-29: https://docs.tokenlab.sh/api-reference/models/list-models
@@ -1953,11 +1958,23 @@ export const PROVIDER_REGISTRY_EXTENDED: readonly ProviderRegistryEntry[] = [
     defaultModel: AGY_ACP_DEFAULT_MODEL,
     // Static seed; the ACP model options the CLI advertises at turn time decide what is accepted.
     models: [...AGY_ACP_SEED_MODELS],
-    liveModels: false,
-    modelContextWindows: { "gemini-3.8-flash": 1_048_576, "gemini-4-argon": 1_048_576, "gemini-3.7-flash": 1_048_576 },
+    liveModels: true,
+    modelContextWindows: {
+      "gemini-3.8-flash": 1_048_576,
+      "gemini-4-neon": 1_048_576,
+      "gemini-4-carbon": 1_048_576,
+      "gemini-4-argon": 1_048_576,
+      "gemini-4-hydrogen": 1_048_576,
+      "gemini-3.7-flash": 1_048_576,
+      "gemini-pro-orchestrator-neon": 1_048_576,
+      "gemini-pro-orchestrator": 1_048_576,
+      "gemini-pro-orchestrator-argon": 1_048_576,
+      "claude-opus-5-5": 1_000_000,
+      "claude-sonnet-5-5": 1_000_000,
+    },
     // ACP prompts carry text only; client function tools are not offered to the model.
     inputModalities: ["text"],
     reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
-    note: "Drives the official Antigravity CLI (`agy acp`, 1.5.3 or newer) as a local child process over the Agent Client Protocol. The CLI owns its Google sign-in (`agy acp --login`); OpenCodex never reads or stores it, so no key or account belongs on this row. Google permits this only for interactive, user-directed use: OpenCodex refuses subagent, spawned-thread and Codex memory turns, combo members and decision calls, subagent-fallback routing and requests classified as remote from the observed connection. An undeclared loopback relay that forwards no recognized forwarding headers can appear local. On the public listener, declare a reverse proxy in dashboardTrustedProxy or keep this port out of the relay. OpenCodex serves Gemini models only. Use a Gemini API key or Vertex AI for programmatic or shared workloads. Each turn runs in an empty private workspace with `--sandbox`, every permission request is refused, and client tools are not offered; allow rules in your own agy settings still apply.",
+    note: "Drives the official Antigravity CLI (`agy acp`, 1.5.3 or newer) as a local child process over the Agent Client Protocol. The CLI owns its Google sign-in (`agy acp --login`); OpenCodex never reads or stores it, so no key or account belongs on this row. Google permits this only for interactive, user-directed use: OpenCodex refuses subagent, spawned-thread and Codex memory turns, combo members and decision calls, subagent-fallback routing and requests classified as remote from the observed connection. An undeclared loopback relay that forwards no recognized forwarding headers can appear local. On the public listener, declare a reverse proxy in dashboardTrustedProxy or keep this port out of the relay. OpenCodex serves Gemini and Claude models only. Use a Gemini API key or Vertex AI for programmatic or shared workloads. Each turn runs in an empty private workspace with `--sandbox`, every permission request is refused, and client tools are not offered; allow rules in your own agy settings still apply.",
   },
 ];

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createStepCliAdapter } from "../../src/adapters/step-cli/adapter";
 import { handleReverseRequest, handleRuntimeEvent } from "../../src/adapters/step-cli/events";
 import { beginTurn, endTurn, rememberQuery } from "../../src/adapters/step-cli/registry";
@@ -38,6 +38,26 @@ describe("StepCode caller ownership", () => {
         await adapter.runTurn!(parsed("principal-A"), { ...incoming, providerName }, () => {});
       }
       expect(pool.entries.size).toBe(2);
+    } finally { await pool.closeAll(); }
+  });
+
+  test("a threadless turn charges the admitted principal across provider rows", async () => {
+    const pool = host();
+    const open = spyOn(pool, "open");
+    const adapter = createStepCliAdapter(provider, { openSession: pool });
+    const input = parsed("");
+    delete input._reasoningReplayScope;
+    input._admissionPrincipalId = "admitted";
+    const headers = new Headers({ "x-client-principal-id": "header-value" });
+    try {
+      for (const providerName of ["step-A", "step-B"]) {
+        await adapter.runTurn!(input, { ...incoming, headers, providerName }, () => {});
+      }
+      delete input._admissionPrincipalId;
+      await adapter.runTurn!(input, { ...incoming, headers }, () => {});
+      expect(open.mock.calls.map(([, options]) => options?.principalId)).toEqual(["admitted", "admitted", undefined]);
+      expect(pool.entries.size).toBe(3);
+      expect([...pool.entries.values()].every(session => session.closed)).toBe(true);
     } finally { await pool.closeAll(); }
   });
 
@@ -91,7 +111,7 @@ describe("StepCode caller ownership", () => {
     } finally { await pool.closeAll(); }
   });
 
-  test("a matching held result and a new instruction can be retried separately", async () => {
+  test("a matching held result is delivered before its accompanying new instruction", async () => {
     const pool = host();
     const run = createStepCliAdapter(provider, { openSession: pool }).runTurn!;
     const result = parsed("principal-A", [
@@ -105,20 +125,11 @@ describe("StepCode caller ownership", () => {
     try {
       await run(parsed("principal-A"), incoming, () => {});
       const session = [...pool.entries.values()][0]!;
-      const rejected: AdapterEvent[] = [];
-      await run(mixed, incoming, event => rejected.push(event));
-      expect(rejected).toMatchObject([{ type: "error", status: 400, code: "step_cli_mixed_tool_input" }]);
-      expect(session.delivered).toHaveLength(0);
-      expect(session.inputs).toHaveLength(1);
-
-      const accepted: AdapterEvent[] = [];
-      await run(result, incoming, event => accepted.push(event));
-      expect(session.delivered).toHaveLength(1);
-      expect(accepted).toMatchObject([{ type: "done", stopReason: "stop" }]);
-
-      session.capture = false;
       await run(mixed, incoming, () => {});
+      expect(session.delivered).toHaveLength(1);
+      expect((session.delivered[0]?.result as { isError?: boolean }).isError).toBeUndefined();
       expect(session.inputs).toHaveLength(2);
+      expect(session.inputs[1]?.queryId).toBe("q_1");
       expect(session.inputs[1]?.text).toBe("new instruction");
     } finally { await pool.closeAll(); }
   });
