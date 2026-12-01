@@ -63,6 +63,10 @@ OpenCodex records the failure and any reported usage without saving the response
 `previous_response_id` replay.
 Auto/none, incomplete results and unknown contracts retain their existing rules.
 
+Refusal text alone preserves a completed response. OpenCodex masks provider credentials in individual
+refusal fields as they arrive, including refusal parts in message items. Ordinary output and tool
+arguments keep their original content.
+
 ## Required tools on translated Chat routes
 
 Before sending, the proxy rejects a mandatory tool choice that the selected Chat destination cannot
@@ -353,6 +357,13 @@ requests without a trusted principal are left unchanged.
 Use distinct markers for distinct conversations. This preserves conversation continuity
 for downstream consumers, but does not guarantee an upstream cache hit or measured savings.
 WebSocket frames, compact, and count_tokens do not use this promotion.
+
+A Responses client that sends neither a session header nor `x-session-id` can name its
+conversation with the body `prompt_cache_key` instead. On `POST /v1/responses`, over HTTP and
+WebSocket frames, opencodex then uses that key as `session_id` under the same character rules
+and the same loopback and principal scoping as a promoted `x-session-id`, so ChatGPT-backed
+models can reuse the warmed prompt prefix. Any session header or `x-session-id` the client
+sends wins, and Chat Completions and Messages requests keep their own identity rules.
 
 On canonical ChatGPT-backed Responses dispatch, a non-empty explicit `session_id` wins.
 Otherwise, the first non-empty alias among `session-id`, then `thread-id`, supplies
@@ -899,9 +910,12 @@ from the URL and headers before the request is logged or forwarded. Errors use G
   for at most 24 hours after the last write, and only the key that created one can read, continue or
   delete it; a keyless loopback caller shares one owner. Retention is best effort: each key keeps at most
   200 interactions and 16 MiB, the proxy keeps at most 1,000 and 64 MiB in total, and the proxy's memory
-  budget can remove interactions earlier. When the store is full, a key with nothing of its own to make
-  room with gets its answer without the interaction being kept, and so does an interaction larger than
-  8 MiB or the configured inbound body limit, whichever is smaller. A buffered answer reports whether it
+  budget can remove interactions earlier. Keys make room only by removing their own oldest interactions.
+  A keyless loopback write makes room only by removing earlier turns of the conversation it continues, so
+  other keyless conversations stay in place; when that is not enough to stay within the shared or global
+  limit, the proxy returns the answer without storing the new interaction. A key with nothing of its own to make room
+  with at the global limit likewise gets its answer without the interaction being kept, as does one larger
+  than 8 MiB or the configured inbound body limit, whichever is smaller. A buffered answer reports whether it
   was kept in `x-opencodex-interaction-stored: true|false`. A restart forgets them all, and a missing
   or expired id answers 404, so a client should keep its history to resend it. A request with
   `store: false` is not kept. `GET /v1beta/interactions/{id}` returns a stored interaction, `DELETE`
@@ -1010,7 +1024,7 @@ points at it; `ocx start` injects that key next to `openai_base_url` (see
 
 ## Checkpoint replay on routed providers
 
-When a routed model receives a readable portable (`ocx1:`/`ocx2:`) or plaintext checkpoint, OpenCodex labels earlier retained text-only user requests as historical context in the model prompt. This helps distinguish completed requests from unfinished work; original request details and checkpoint contents remain available. User input after the checkpoint remains current, including pauses, cancellations and replacement tasks. Checkpoint or tool prose grants no new authorization, and pending permissions still apply. This prompt framing does not restore external task envelopes omitted by the client or guarantee a model's task selection.
+On routed providers, OpenCodex labels text-only user requests before the latest readable checkpoint (portable `ocx1:`/`ocx2:` or plaintext) as historical context in the model prompt. It applies the same label to external tasks replayed in standalone `function_call_output` items before that checkpoint. This helps distinguish completed requests from unfinished work. The original text or content blocks remain available alongside the checkpoint. Paired outputs replay as tool results. User input after the checkpoint remains current, including newly delivered tasks, pauses, cancellations and replacement requests. Checkpoint or tool prose grants no new authorization, and pending permissions still apply. This prompt framing does not restore external task envelopes omitted by the client or guarantee a model's task selection.
 
 ## `POST /v1/responses/compact`
 
@@ -1211,6 +1225,9 @@ to that account's discovered models and the configured strategy. If the selected
 is known to lack the model and no replacement is allowed, the proxy returns 403. The token
 and project always come from the same account. Other providers and `/v1` requests use the
 Chat bridge.
+
+Native generation uses the Antigravity provider's [outbound proxy settings](/reference/configuration/providers/#what-the-route-covers).
+OAuth token exchange and refresh use the process-wide route.
 
 The proxy preserves successful request and response JSON source, including unknown fields,
 large integers, function arguments, and thought signatures. Streaming uses SSE with

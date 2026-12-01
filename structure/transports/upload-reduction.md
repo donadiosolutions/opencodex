@@ -35,6 +35,9 @@ full-history request goes out as a full create. An oversized full frame disposes
 the socket and uses the existing guarded HTTP path. Caller-supplied IDs, foreign response
 identities, malformed status wrappers, replay-unsafe frames, committed output and unknown
 delivery never grant this recovery. Only a completed recovered response can seed the next prefix.
+Rebuilt HTTP sends in `src/server/responses/fetch-helpers.ts` report HTTP transport through the
+same observer as ordinary dispatch, and the physical executor still applies the selected egress
+and TLS policy.
 
 Egress change: with the opt-in, a provider whose explicit egress is an HTTP proxy sends the
 canonical Codex create over a WebSocket tunnelled through that proxy (CONNECT) instead of

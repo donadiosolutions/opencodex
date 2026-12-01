@@ -1,6 +1,7 @@
 import { transportObserver, recordUpstreamResponse } from "./transaction-capture";
 import { diagnosticTarget } from "./responses/fetch-helpers";
 import { CodexInstallationIdUnavailableError } from "../codex/installation-id";
+import { CodexAccountRouteUnavailableError, codexAccountFetch } from "../codex/account-egress-runtime";
 import { isolateCodexPoolClientMetadata, mergeCodexSelectedHeaders } from "../codex/forward-transport-headers";
 /**
  * /v1/alpha/search relay.
@@ -36,6 +37,8 @@ import {
 import { formatCodexProviderForLog } from "../codex/routing";
 import { signalWithTimeout } from "../lib/abort";
 import { readBoundedResponseBytes } from "../lib/bounded-body";
+import { InvalidProviderEgressError } from "../lib/provider-egress";
+import { ExplicitProxyExemptedError } from "../lib/proxy-env";
 import { sidecarEnter } from "../lib/sidecar-tracker";
 import type { OcxConfig } from "../types";
 import {
@@ -216,11 +219,15 @@ export async function handleSearch(
       target: diagnosticTarget(url, { method: "POST" }) });
     observeRequestTransport(logCtx, "http");
     upstream.beforeDispatch?.();
-    upstreamResponse = await fetch(url, {
+    const send = codexAccountFetch(codexLogAccountId(upstream.authContext), { config });
+    upstreamResponse = await send(url, {
       method: "POST",
       headers,
       body: outboundBody,
       signal: linkedSignal.signal,
+      // Hosted search may send no headers until it finishes. Keep a longer configured deadline
+      // from being cut short by the transport's idle timer. The linked signal owns total time.
+      ...(timeoutMs > SEARCH_UPSTREAM_TIMEOUT_MS ? { timeout: timeoutMs } : {}),
       // Credential-bearing: do not follow a cross-origin 3xx. Bun strips `Authorization`
       // across origins but forwards nonstandard headers such as `chatgpt-account-id`,
       // `session_id`, and `x-codex-turn-metadata` to the redirect target.
@@ -245,6 +252,10 @@ export async function handleSearch(
     if (contentType) relayHeaders["content-type"] = contentType;
     return new Response(observed.bytes, { status: upstreamResponse.status, headers: relayHeaders });
   } catch (err) {
+    if (err instanceof CodexAccountRouteUnavailableError || err instanceof InvalidProviderEgressError || err instanceof ExplicitProxyExemptedError) {
+      upstream.releaseProbeLease?.();
+      return formatErrorResponse(503, "server_busy", "The configured search network route is unavailable");
+    }
     if (err instanceof CodexInstallationIdUnavailableError) {
       upstream.releaseProbeLease?.();
       return formatErrorResponse(503, "server_busy", err.message);
@@ -262,7 +273,9 @@ export async function handleSearch(
     return formatErrorResponse(
       502,
       "upstream_error",
-      `search relay failed: ${err instanceof Error ? err.message : String(err)}`,
+      upstream.authContext.kind === "pool"
+        ? "The search relay could not reach the upstream for the selected account"
+        : `search relay failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   } finally {
     sidecarExit();

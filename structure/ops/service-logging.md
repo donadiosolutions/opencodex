@@ -43,6 +43,7 @@ refusal marker excludes those refusals from quota retention. An HTTP 504 from a
 [local web-search deadline](../data-planes/error-detail.md) is ineligible by status and carries
 no upstream condition in the combo warning. The [combo fallback policy](../fallback-policy.md)
 defines when a committed hosted-search stream counts as a target success.
+An undeclared-tool guard refusal can advance the ladder without cooling the target.
 Each physical attempt remains in the row's attempt history.
 
 ## Retention
@@ -81,3 +82,5 @@ leaves, controlled identity replacements, exclusive archive creation, parent
 aliases, and partial-copy/flush failures.
 
 Union routing checks whether a destination can forward a named hosted Advisor before it counts that target toward the request’s media capability.
+
+Upstream failure warnings from `src/server/request-log-terminal-status.ts` include provider and model identifiers only when bounded, identifier-shaped and credential-safe. The wire model is preferred; a distinct client selector is labeled separately and subject to the same checks.

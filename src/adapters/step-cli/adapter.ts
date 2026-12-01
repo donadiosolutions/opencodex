@@ -158,15 +158,28 @@ export function createStepCliAdapter(
         ? { handle: identified, sessionId: "" }
         : sessions.nextRef();
 
+      const userText = pendingUserText(parsed);
+      const requiresLive = identified && requiresLiveConversation(parsed);
+      if (userText === undefined && !requiresLive) {
+        emit(noUserText());
+        return;
+      }
       let session!: StepConversationSession;
       try {
-        const opened = identified && requiresLiveConversation(parsed) ? sessions.get(ref) : await sessions.open(ref);
+        const opened = requiresLive
+          ? sessions.get(ref)
+          : await sessions.open(ref, {
+              existingOnly: userText === undefined,
+              principalId: parsed._admissionPrincipalId,
+            });
         if (!opened) {
-          emit(refusal(
-            "The StepCode conversation is no longer available. Start a new conversation to continue.",
-            409,
-            "step_cli_conversation_expired",
-          ));
+          emit(requiresLive && (userText !== undefined || latestToolResult(parsed) !== undefined)
+            ? refusal(
+                "The StepCode conversation is no longer available. Start a new conversation to continue.",
+                409,
+                "step_cli_conversation_expired",
+              )
+            : noUserText());
           return;
         }
         session = opened;
@@ -239,6 +252,14 @@ async function startQueryWithBusyRetry(
   }
 }
 
+function noUserText(): AdapterEvent {
+  return refusal(
+    "StepCode carries conversation history inside its own process, so a turn must end with either user text or a tool result.",
+    400,
+    "step_cli_no_user_text",
+  );
+}
+
 function emitPreDispatchAbort(emit: (event: AdapterEvent) => void): void {
   emit({ type: "error", message: "StepCode turn was aborted before start.", retryable: false });
 }
@@ -283,16 +304,7 @@ async function driveTurn(
         return;
       }
 
-      const userText = pendingUserText(parsed, { requireNewTurn: held !== undefined });
-      if (held && heldMatches && userText) {
-        sessions.rememberHeldTool(ref, held);
-        emit(refusal(
-          "Send the held StepCode tool result first, then send the new user message in a separate request.",
-          400,
-          "step_cli_mixed_tool_input",
-        ));
-        return;
-      }
+      const userText = pendingUserText(parsed);
       if (!continuedQuery && !userText) {
         if (held) sessions.rememberHeldTool(ref, held);
         emit(
@@ -348,6 +360,9 @@ async function driveTurn(
           await session.close();
           return;
         }
+        // The result answers the outstanding call; steering text in the same client turn is a
+        // separate input to that same query. Preserve it instead of rejecting or dropping it.
+        if (userText) await session.sendInput(held.queryId, userText);
       }
 
       let queryId: string | undefined;

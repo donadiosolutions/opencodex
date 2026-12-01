@@ -6,9 +6,12 @@
  * (ADR-1/ADR-8 in devlog/_fin/260804_router_intelligence/000_master_plan.md).
  */
 
-// Version 3 rebuilds the projection with only detail inside the seven-day
-// retention window; expired detail and versioned rollups are not indexed.
-export const HISTORY_SCHEMA_VERSION = 3;
+// Version 2 rebuilds the derived projection so old raw requested-model selectors
+// are replaced by the bounded encoding already used by canonical JSONL reads.
+// The fork's version 3 indexes only detail in the seven-day retention window.
+// Version 4 rebuilds the conversation, API-key and profile indexes in page
+// order (timestamp DESC, request_id DESC), including on fork version-3 files.
+export const HISTORY_SCHEMA_VERSION = 4;
 export const HISTORY_DB_FILENAME = "routing-history.sqlite";
 
 export const HISTORY_META_KEYS = {
@@ -64,9 +67,9 @@ CREATE INDEX IF NOT EXISTS idx_requests_provider ON requests(provider);
 CREATE INDEX IF NOT EXISTS idx_requests_model ON requests(model);
 CREATE INDEX IF NOT EXISTS idx_requests_requested_model ON requests(requested_model);
 CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
-CREATE INDEX IF NOT EXISTS idx_requests_conversation ON requests(conversation_id);
-CREATE INDEX IF NOT EXISTS idx_requests_api_key ON requests(api_key_id);
-CREATE INDEX IF NOT EXISTS idx_requests_profile ON requests(profile_id);
+CREATE INDEX IF NOT EXISTS idx_requests_conversation ON requests(conversation_id, timestamp DESC, request_id DESC);
+CREATE INDEX IF NOT EXISTS idx_requests_api_key ON requests(api_key_id, timestamp DESC, request_id DESC);
+CREATE INDEX IF NOT EXISTS idx_requests_profile ON requests(profile_id, timestamp DESC, request_id DESC);
 `;
 
 export function historyIndexPath(configDir: string): string {

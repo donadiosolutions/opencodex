@@ -8,6 +8,10 @@ explicit own `thread-id` header. Parent-thread and session/cache cohorts do not 
 its existing process-local context principal and provider-opaque state ownership
 remain unchanged. A different credential or signing key starts a different scope.
 
+Request preparation also carries the admitted caller's process-local identity to
+StepCode's [session pool](../providers/step-cli-transport.md) for capacity accounting,
+including on requests with no thread identity. This field does not grant replay membership.
+
 `src/responses/turn-membership.ts` verifies versioned item IDs bound to that caller,
 thread, turn nonce, item kind and ordinal. IDs prove structural grouping only:
 they do not authenticate payload bytes, completion, execution permission or vendor
@@ -66,6 +70,8 @@ settlement or provider-opaque replay scope.
 The route-independent Claude bridge pool key agrees with final Codex selection; see [Claude affinity](../data-planes/inbound-compat.md#claude-affinity-at-final-go-dispatch).
 
 After `src/server/responses/request-prepare.ts` expands continuation input, and only for a request that carries a Remote Link turn observer (a link WebSocket turn, or a relayed request with the link relay's internal token header), `src/server/responses/request-prepare-input.ts` reports the expanded input to `src/server/link-turn.ts`; an expansion miss reports a failure. A request without an observer runs no code there, and the header is removed before anything is forwarded (`structure/remote-link.md`). The same seam receives the chain outcome (expanded, unexpanded or none) and, at the two refusals of an unexpanded continuation, marks the row's link continuation as a miss with reason missing.
+Request preparation snapshots native reasoning-retention state before attaching the verified admission principal. Adapter admission gets that principal even for a turn without a replay thread.
+The dispatch wrapper in `src/server/responses/request-transport.ts` inherits TLS transparency from the selected executor when it adds transport diagnostics. An opaque provider executor stays opaque.
 
 When the selected route targets canonical ChatGPT and its continuation cannot be expanded, request preparation logs the selected provider and model with `previous_response_not_found` and synthetic provenance. If preparation made no inference send, the row has `local-refusal` and no physical attempt. Opt-in encrypted-task recovery can send before a reroute to native fallback. In that case the row preserves the recovery attempts with their own model, status, and any reported usage. A client resend carrying the full history is a separate request.
 

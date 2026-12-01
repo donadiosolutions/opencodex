@@ -11,6 +11,7 @@ import { buildResponsesTransport } from "../../adapters/openai-responses/transpo
 import { anthropicBillingPhysicalFetch } from "../../providers/anthropic-billing-ownership";
 import { passiveKeyPhysicalFetch } from "../../providers/passive-key-observation";
 import { inheritPassiveKeyProof } from "../../lib/passive-key-fetch-proof";
+import { inheritTlsContextProof } from "../../lib/tls-context-proof";
 import { captureCurrentPhysicalSendUsage, rebindPhysicalSend, recordCurrentPhysicalSendUsage } from "../../lib/request-execution-budget";
 import { withMissingCreditReading } from "../../usage/credit-billing";
 import { anthropicModelQuotaFor } from "../../oauth/anthropic-model-quota";
@@ -1214,6 +1215,7 @@ export async function prepareResponsesTransport(
             physicalFetch = markEgressTransparentExecutor(physicalFetch);
           }
           inheritPassiveKeyProof(physicalFetch, selectedFetch);
+          inheritTlsContextProof(physicalFetch, selectedFetch);
           // The binding travels with the send, so a rebuilt request resolves its provider route
           // against the destination it is actually going to rather than the one this dispatch
           // started with. Account reselection can move the upstream host, which would otherwise

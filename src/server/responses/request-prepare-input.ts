@@ -32,9 +32,10 @@ export function prepareResponsesInput(
     inboundOwnThreadId: string | undefined;
     inboundClientThreadId: string | undefined;
     cursorClientThreadId: string | undefined;
+    replayPrincipal: string | undefined;
   },
 ) {
-  const { inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId } = scope;
+  const { inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId, replayPrincipal } = scope;
   const translatorBudget = options.translatorBudget;
   // Remote Link holds and request-log fields (design T4 sections 5, 9.1): the expanded input, before any upstream I/O.
   if (!options.comboReplaySnapshot) observeLinkTurnExpansion(options.linkTurn, req, logCtx, body, previousResponseInputExpanded ? "chained"
@@ -93,6 +94,7 @@ export function prepareResponsesInput(
     // client body. Inside this try so a decode error answers exactly like a parse error.
     if (options.directRequest) parsed = options.directRequest.decode(parsed);
     parsed._nativeReasoningRetention = resolveNativeReasoningRetention(config);
+    parsed._admissionPrincipalId = replayPrincipal;
     // Capture before route rewrites or hosted sidecars can add tools; replayed catalogs are history.
     // Direct decoders already own current function names (including legacy Chat functions).
     // Project only those names; bridging the conversation would retain its reasoning twice.
@@ -197,6 +199,7 @@ export function prepareResponsesInput(
       parsed._memoryModelPhase = options.memoryModelPhase;
       parsed._cursorIsolateConversation = true;
     }
+    if (options.advisorSessionIdentity) parsed._advisorSessionIdentity = options.advisorSessionIdentity;
   } catch (err) {
     if (isTranslatorBudgetExceededError(err)) {
       return markProxyError(formatErrorResponse(413, "request_too_large", "request translation buffer exceeded the safe limit", {

@@ -54,13 +54,9 @@ import {
   toolLoopPinnedPick,
 } from "./combo-tool-loop-pin";
 import {
-  sessionLaneIdFromRequest,
-  conversationIdFromResponsesRequest,
-  assignNativeLogConversationId,
-  fillHermesLogConversationFallback,
-  nativeLogConversationIdFromHeaders,
-  sessionIdHeaderFromRequest,
-  reasoningReplayConversationIdFromResponsesRequest,
+  sessionLaneIdFromRequest, conversationIdFromResponsesRequest, assignNativeLogConversationId,
+  fillHermesLogConversationFallback, nativeLogConversationIdFromHeaders, sessionIdHeaderFromRequest,
+  promotePromptCacheKeySession, reasoningReplayConversationIdFromResponsesRequest,
 } from "../request-log-conversation";
 import { contextPrincipalIdOf, resolveContextPrincipal } from "../auth-cors";
 
@@ -273,6 +269,10 @@ export async function prepareResponsesRequest(
       : options.promptCacheKeyIsSharedCohort === false ? "metadata-derived" : "caller",
     contextPrincipalIdOf(options.admission),
   );
+  // After the diagnostic above: a body prompt_cache_key stands in for a missing session header (#9137).
+  if (inboundWire === "responses" && options.promptCacheKeyIsSharedCohort !== true) {
+    promotePromptCacheKeySession(req.headers, body, options.admission);
+  }
   if (!concreteSelection && !options.compactionRoutingOverride && inboundWire === "responses") {
     options.compactionRoutingOverride = applyCompactionRoutingOverride(body, req.headers, config, {
       endpoint: "responses",
@@ -485,11 +485,12 @@ export async function prepareResponsesRequest(
     { strictEnvelope: !!agentTaskRecovery && isThreadSpawnRequest(req.headers) },
   );
   const parsedInput = prepareResponsesInput(requestContext, body, {
-    inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId,
+    inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId, replayPrincipal,
   });
   if (parsedInput instanceof Response) return parsedInput;
   let { parsed } = parsedInput;
   const { clientToolCatalogRestriction, commitSkillsSnapshot, toolBridgeMaps, turnMembership } = parsedInput;
+
   parsed._plaintextV2Decision = strictReplay;
   options.onRequestBodyRead?.();
   const responseStateOptions = (force = false) => ({
@@ -525,17 +526,9 @@ export async function prepareResponsesRequest(
     }
   }
   if (parsed._reasoningReplayScope) {
-    // Scope replay cells to the caller principal. On loopback, admission carries no identity,
-    // so resolve it from an opencodex API key the caller volunteered (same rule as context
-    // history ownership). A caller that presents none has no principal, and none is invented:
-    // every keyless local process would otherwise share one bucket, and a client-visible cell id
-    // would become enough to read another caller's retained search result. Without a principal
-    // bridgeSearchReplayScope yields no scope, so nothing is recorded or restored for it. The
-    // field is always rewritten so an absent principal also clears one a reused holder carried.
-    const clientPrincipalId = options.replayPrincipal
-      ? options.replayPrincipal.clientPrincipalId
-      : resolveContextPrincipal(req, config, options.admission);
-    parsed._reasoningReplayScope = { ...parsed._reasoningReplayScope, clientPrincipalId };
+    // Keyless loopback has no replay owner unless the caller volunteers a verified API key.
+    // Clear any prior holder identity too: a shared capacity budget must never grant replay access.
+    parsed._reasoningReplayScope = { ...parsed._reasoningReplayScope, clientPrincipalId: replayPrincipal };
   }
   // Prefer a pre-populated id (routed Claude) over Responses headers that may be
   // absent or synthetically injected (session_id from prompt_cache_key). A Hermes-only id
@@ -1297,6 +1290,7 @@ export async function prepareResponsesRequest(
             "_promptCacheKeyIsSharedCohort",
             "_cursorClientThreadId",
             "_reasoningReplayScope",
+            "_admissionPrincipalId",
             "_nativeReasoningRetention",
             "_cursorIsolateConversation",
             "_stripReasoningEncryptedContent",
@@ -1964,6 +1958,7 @@ export async function prepareResponsesRequest(
     inboundSelector,
     admissionScope,
     advisorAdmissionPolicy,
+    advisorCallerPrincipal: replayPrincipal,
     translatorBudget,
     parsed,
     toolBridgeMaps,
