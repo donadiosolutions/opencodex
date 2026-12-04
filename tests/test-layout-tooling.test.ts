@@ -29,6 +29,7 @@ import {
 const EXPECTED: Record<string, string> = {
   ...JSON.parse(readFileSync(repoPath("tests", "fixtures", "test-layout-expected.json"), "utf8")),
   ...JSON.parse(readFileSync(repoPath("tests", "fixtures", "test-layout-expected-codex-integration.json"), "utf8")),
+  ...JSON.parse(readFileSync(repoPath("tests", "fixtures", "test-layout-expected-clients.json"), "utf8")),
 };
 
 describe("rewriteSpecifier", () => {
