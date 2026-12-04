@@ -1618,6 +1618,9 @@ and lacks its own injected-state hash, automatic journal recovery and native res
 without changing either file or the journal. The saved original remains available for comparison;
 review it alongside the current files before choosing a manual recovery action.
 
+Run `ocx doctor` on the affected host, even with the proxy stopped. **Codex recovery journal** compares each file with its saved original, reports whether its injected hash was recorded, and names unreadable files without printing their contents.
+Keep the files and journal. A local routing URL alone cannot establish which settings OpenCodex wrote.
+
 Files already equal to their saved originals are accepted without rewriting them. A missing file
 is distinct from an empty file. Verified injected hashes still allow normal snapshot restoration,
 and later edits in hash-backed configurations retain the existing owned-field cleanup behavior.
@@ -1626,7 +1629,6 @@ Sync and `ocx restore back` also reject an existing routed configuration whose h
 does not match the pre-injection baseline. This prevents a new injection hash from being attached
 to an older original. A genuinely native configuration can be saved as a fresh baseline before
 injection. Explicit external-provider opt-out behavior is unchanged.
-
 
 ### Sub-agent fallback and V2 compatibility
 
