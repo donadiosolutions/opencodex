@@ -377,8 +377,13 @@ const GPT62_PRICING = [
   { modelId: "gpt-6.2-astra", cost4: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } },
 ];
 const GPT62_VERIFIED_AT = "2026-11-18";
+const GPT63_ASTRA_PRICE = { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 };
+const GPT63_ASTRA_PRICING = "https://developers.openai.com/api/docs/models/gpt-6.3-astra";
+const GPT63_VERIFIED_AT = "2026-12-11";
 
 export const EXPECTED_PRICE_OVERLAYS: readonly ExpectedPriceOverlay[] = [
+  { provider: "openai-apikey", modelId: "gpt-6.3-astra", cost4: GPT63_ASTRA_PRICE, source: GPT63_ASTRA_PRICING, verifiedAt: GPT63_VERIFIED_AT, status: "verified" },
+  { provider: "openai", modelId: "gpt-6.3-astra", cost4: GPT63_ASTRA_PRICE, source: `API-reference comparison estimate: ${GPT63_ASTRA_PRICING}`, verifiedAt: GPT63_VERIFIED_AT, status: "verified-derived" },
   ...GPT62_PRICING.flatMap(({ modelId, cost4 }): ExpectedPriceOverlay[] => {
     const source = `https://developers.openai.com/api/docs/models/${modelId}`;
     return [
@@ -816,6 +821,9 @@ const ANTHROPIC_FAST_PRICING = "https://platform.claude.com/docs/en/about-claude
  * because they reuse its model slug. Multipliers apply uniformly after cache discounts.
  */
 export const PRIORITY_PRICING_RULES: readonly PriorityPricingRule[] = [
+  ...["openai", "openai-apikey"].map((provider): PriorityPricingRule => ({
+    provider, modelId: "gpt-6.3-astra", multiplier: 2, source: GPT63_ASTRA_PRICING, verifiedAt: GPT63_VERIFIED_AT,
+  })),
   ...GPT62_PRICING.flatMap(({ modelId }) => ["openai", "openai-apikey"].map((provider): PriorityPricingRule => ({
     provider, modelId, multiplier: 2,
     source: "https://developers.openai.com/api/docs/pricing", verifiedAt: GPT62_VERIFIED_AT,
@@ -981,6 +989,10 @@ const OPENAI_CONTEXT_MODELS = [
 ];
 
 export const CONTEXT_TIERS: readonly ContextTier[] = [
+  ...["openai", "openai-apikey"].map((provider): ContextTier => ({
+    provider, modelId: "gpt-6.3-astra", thresholdInputTokens: 272_000, inclusive: false,
+    multiplier: OPENAI_LONG_CONTEXT, confirmedPriorityRelation: "stack", source: GPT63_ASTRA_PRICING, verifiedAt: GPT63_VERIFIED_AT,
+  })),
   ...GPT62_PRICING.flatMap(({ modelId }): ContextTier[] => [
     ...["openai", "openai-apikey"].map((provider): ContextTier => ({
       provider, modelId, thresholdInputTokens: 272_000, inclusive: false,
