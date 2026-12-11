@@ -162,7 +162,7 @@ export function noteRequestSentValueGuard(logCtx: TerminalStatusContext, guard: 
   requestSentValueGuards.set(logCtx, guard);
 }
 
-function repeatsRequestSentValue(logCtx: object, text: string): boolean {
+export function repeatsRequestSentValue(logCtx: object, text: string): boolean {
   return requestSentValueGuards.get(logCtx)?.(text) === true;
 }
 

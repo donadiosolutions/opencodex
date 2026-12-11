@@ -340,6 +340,11 @@ for (const field of ["error", "last_error", "response"] as const) {
 
 // ---- #6911: sent-credential registry (private instances; no global state) ----
 const noConfigured = { complete: true, matches: () => false };
+test.each(["upstream_response_refused", "upstream_reset_replay_refused"])("httpStatusFromTerminalError retains replay-refusal status for %s", code => {
+  expect(httpStatusFromTerminalError({ type: "upstream_error", code })).toBe(429);
+  expect(httpStatusFromTerminalError({ type: "server_error", code, message: "cyber policy" })).toBe(429);
+});
+
 describe("outbound credential registry", () => {
   test("credential-named headers match at any length; other headers only at 8+ chars; correlation ids are skipped", () => {
     const reg = new OutboundCredentialRegistry();

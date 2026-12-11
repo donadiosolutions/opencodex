@@ -1,4 +1,6 @@
 {
+    "relay-transaction-capture.test.ts": "server",
+    "server-responses-request-timeout-hook.test.ts": "server",
   "agent-task-plaintext-delivery.test.ts": "server",
   "agent-task-recovery-anthropic.test.ts": "server",
   "api-compacted-usage.test.ts": "server",

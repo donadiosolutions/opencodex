@@ -17,9 +17,17 @@ import { resetCodexModelEntitlementCacheForTests } from "../../src/codex/model-e
 import { handleResponses } from "../../src/server/responses";
 import type { OcxConfig } from "../../src/types";
 
+let spendHome: ReturnType<typeof createTempHome>;
 let releaseSpendHome: (() => void) | undefined;
-beforeEach(() => { releaseSpendHome = acquireOwnedSpendHome(); });
-afterEach(() => { releaseSpendHome?.(); bindWorkflowBudgetConfig(null); resetWorkflowBudgetsForTest(); });
+beforeEach(() => {
+  spendHome = createTempHome();
+  releaseSpendHome = acquireOwnedSpendHome();
+});
+afterEach(() => {
+  try { releaseSpendHome?.(); } finally { spendHome.remove(); }
+  bindWorkflowBudgetConfig(null);
+  resetWorkflowBudgetsForTest();
+});
 
 function root(limit: number) {
   bindWorkflowBudgetConfig({ workflowBudget: { maxPhysicalSends: limit } });
@@ -49,8 +57,6 @@ function request(enforced: boolean, onReservation?: () => void, maxTokens = 1_00
 test.each(["rotation", "abort", "root limit", "accepted", "response lost",
   "overload rotation", "overload accepted", "overload spend limit"] as const)(
   "Daybreak HTTP retry accounts for the physical send (%s)", async outcome => {
-    const home = createTempHome();
-    const release = acquireOwnedSpendHome();
     const controller = new AbortController();
     const credential = { accessToken: "rejected-access", refreshToken: "fixture-grant",
       chatgptAccountId: "acc-work", expiresAt: Date.now() + 3_600_000 };
@@ -126,8 +132,6 @@ test.each(["rotation", "abort", "root limit", "accepted", "response lost",
       state.tracker.settle(undefined);
       restorePool401Fetch();
       resetCodexModelEntitlementCacheForTests();
-      release();
-      home.remove();
     }
   },
 );

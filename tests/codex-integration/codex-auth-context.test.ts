@@ -27,12 +27,9 @@ import {
   codexPoolAffinityKey,
   resolveCodexAuthContext,
   releaseCodexAuthContextProbeLease,
-  shouldMarkAccountNeedsReauthForCodexAuthFailure,
   stripCodexRuntimeProviderFields,
 } from "../../src/codex/auth-context";
 import {
-  CodexCredentialGenerationConflictError,
-  CodexCredentialRefreshLockTimeoutError,
   CodexCredentialRefreshBusyError,
   CodexCredentialRefreshStaleError,
   getCodexAccountCredential,
@@ -41,7 +38,7 @@ import {
   removeCodexAccountCredential,
   saveCodexAccountCredential,
 } from "../../src/codex/account-store";
-import { ConfigMutationLockError, getConfigPath } from "../../src/config";
+import { getConfigPath } from "../../src/config";
 import {
   getMainAccountPlan,
   MAIN_CODEX_ACCOUNT_ID,
@@ -2024,15 +2021,6 @@ describe("Codex auth context", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-  });
-
-  test("Codex transient refresh errors are classified as retryable", () => {
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new CodexCredentialGenerationConflictError())).toBe(false);
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new CodexCredentialRefreshLockTimeoutError())).toBe(false);
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new CodexCredentialRefreshBusyError())).toBe(false);
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new CodexCredentialRefreshStaleError())).toBe(false);
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new ConfigMutationLockError("busy"))).toBe(false);
-    expect(shouldMarkAccountNeedsReauthForCodexAuthFailure(new Error("bad token"))).toBe(true);
   });
 
   test("busy and stale Codex refresh failures do not mark the auth-context account for reauth", async () => {

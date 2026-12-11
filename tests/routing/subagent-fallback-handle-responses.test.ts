@@ -48,6 +48,7 @@ import {
 } from "../helpers/agent-task-recovery";
 import { acquireOwnedSpendHome } from "../helpers/owned-spend-home";
 import { daybreakAlias, daybreakBlueRow, daybreakEntitlements } from "../helpers/codex-daybreak-roster";
+import { agentMessage, FERNET_TASK } from "../helpers/agent-task-recovery";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
 
 setDefaultTimeout(30_000);
@@ -100,15 +101,6 @@ afterEach(() => {
   else process.env.CODEX_HOME = previousCodexHome;
 });
 
-function fernetFixture(ciphertextBytes = 16): string {
-  const raw = Buffer.alloc(57 + ciphertextBytes, 0x5a);
-  raw[0] = 0x80;
-  raw.writeBigUInt64BE(1_720_000_000n, 1);
-  const unpadded = raw.toString("base64url");
-  return `${unpadded}${"=".repeat((4 - (unpadded.length % 4)) % 4)}`;
-}
-
-const FERNET_TASK = fernetFixture();
 const GPT56_NATIVE_MODELS = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] as const;
 
 function chatgptPlanJwt(plan: string): string {
@@ -118,21 +110,11 @@ function chatgptPlanJwt(plan: string): string {
 }
 
 function encryptedAgentInput(): unknown[] {
-  return [{
-    type: "agent_message",
-    author: "/root",
-    recipient: "/root/worker",
-    content: [{ type: "encrypted_content", encrypted_content: FERNET_TASK }],
-  }];
+  return agentMessage([{ type: "encrypted_content", encrypted_content: FERNET_TASK }]);
 }
 
 function readableAgentInput(): unknown[] {
-  return [{
-    type: "agent_message",
-    author: "/root",
-    recipient: "/root/worker",
-    content: [{ type: "input_text", text: "do the work" }],
-  }];
+  return agentMessage([{ type: "input_text", text: "do the work" }]);
 }
 
 function spawnHeaders(extra: HeadersInit = {}): Headers {

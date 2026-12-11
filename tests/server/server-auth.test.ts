@@ -32,7 +32,6 @@ import { MAIN_CODEX_ACCOUNT_ID } from "../../src/codex/main-account";
 import {
   assertServerAuthConfig,
   corsHeaders,
-  disableResponsesRequestTimeout,
   hasValidApiAuth,
   isApiAuthRequired,
   isLoopbackHostname,
@@ -338,30 +337,6 @@ describe("server local API auth", () => {
     for (const url of urls) new WebSocket(url, protocols);
     expect(delegated).toEqual(urls.map(url => [url, protocols]));
     expect(WebSocket.OPEN).toBe(originalGlobalWebSocket.OPEN);
-  });
-
-  test("responses timeout helper disables Bun request timeout when available", () => {
-    const req = new Request("http://localhost/v1/responses", { method: "POST" });
-    const calls: Array<[Request, number]> = [];
-    const server = {
-      timeout(request: Request, seconds: number) {
-        calls.push([request, seconds]);
-      },
-    };
-
-    expect(disableResponsesRequestTimeout(req, server)).toBe(true);
-    expect(calls).toEqual([[req, 0]]);
-  });
-
-  test("responses timeout helper is safe when the runtime hook is unavailable", () => {
-    const req = new Request("http://localhost/v1/responses", { method: "POST" });
-
-    expect(disableResponsesRequestTimeout(req, undefined)).toBe(false);
-    expect(disableResponsesRequestTimeout(req, {
-      timeout() {
-        throw new Error("unsupported");
-      },
-    })).toBe(false);
   });
 
   test("compact keeps the idle guard until a valid request body is complete", async () => {

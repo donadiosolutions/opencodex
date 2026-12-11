@@ -64,8 +64,14 @@ afterEach(async () => {
   await home.removeAfterBackgroundWork();
 });
 
-test("locked main reroutes Ultra Fast native compact for a routed session", async () => {
+test.each([false, true])("locked main reroutes Ultra Fast native compact for a routed session (tier-capable gateway: %s)", async supportsTier => {
   const cfg = config();
+  if (supportsTier) {
+    cfg.providers.gateway!.supportsServiceTier = true;
+    cfg.providers.gateway!.fastWire = {
+      kind: "service-tier", canonicalToWire: { priority: "priority", ultrafast: "ultrafast" }, foreignCallerTiers: "verbatim",
+    };
+  }
   expect(getMainAccountHardLockStatus(cfg).state).toBe("blocked");
   const turn = await handleResponses(request("", { model: "gateway/routed-a", stream: false, input }, { "x-codex-turn-metadata": JSON.stringify({ request_kind: "turn", thread_source: "user" }) }), cfg, { model: "", provider: "" }, { admission: principal } as never);
   expect(turn.status).toBe(200); await turn.text(); sends = [];
@@ -74,7 +80,7 @@ test("locked main reroutes Ultra Fast native compact for a routed session", asyn
   expect(compact.status).toBe(200);
   expect(text).not.toContain(ULTRA_FAST_UNAVAILABLE_MESSAGE);
   expect(sends.map(({ host, model }) => [host, model])).toEqual([["gateway.example.test", "routed-a"]]);
-  expect(sends[0]?.tier).toBe("ultrafast");
+  expect(sends[0]?.tier).toBe(supportsTier ? "ultrafast" : undefined);
 });
 
 test("caller-owned Ultra Fast ignores unrelated main quota and never reads stored credentials", async () => {
