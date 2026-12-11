@@ -1356,6 +1356,41 @@ nothing is ever removed automatically.
 available route ids, aliases, and port. `PUT /api/claude-code` is partial and preserves omitted
 fields; `null` resets context/blocklist/compact-window values.
 
+## Claude Code on a remote SSH host
+
+Run OpenCodex on the machine that will proxy Claude traffic. From that machine,
+the SSH host alias must connect noninteractively with a trusted host key, and the
+SSH server must allow reverse TCP forwarding. The remote user needs Claude Code
+and either Node.js or Python 3 for provisioning and probes.
+
+```bash
+ocx claude remote add build-host
+ocx claude remote status build-host --probe
+```
+
+The reverse tunnel listens on the remote host's loopback interface. Its port
+defaults to the local intercept port. Use `--port <remotePort>` when that remote
+port is already in use. Run Claude Code as the provisioned remote user after
+the probe confirms that the forward, settings, and CA are in place.
+
+By default, `add` records the host in the local OpenCodex config, copies the
+public intercept CA certificate to `~/.opencodex-remote/ca.pem` on the remote
+host, and updates `~/.claude/settings.json`. The settings hold the authenticated
+proxy URL and the CA path. Treat the proxy URL as a credential. Provisioning
+refuses unrelated proxy or CA settings. Use `--no-provision` when you manage the
+remote files yourself.
+
+```bash
+ocx claude remote list
+ocx claude remote remove build-host
+```
+
+Removal stops the reverse tunnel, removes the host from local configuration,
+and attempts remote cleanup. Cleanup removes the owned CA and proxy settings
+and restores the prior `NO_PROXY` value when it still matches what provisioning
+wrote. Check any cleanup warning before assuming the remote files were removed.
+Use `--keep-remote-files` to leave those files in place.
+
 ## Troubleshooting
 
 **Fable 5.2 reports that Claude Code 2.1.280 is unsupported** — Update OpenCodex
