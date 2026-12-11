@@ -1,8 +1,14 @@
-import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { atomicWriteFile } from "../config/atomic-write";
+import { atomicWriteFile, isMissingPathError } from "../config/atomic-write";
 import { getConfigDir } from "../config/paths";
+import { readBoundedRegularFileSync } from "../lib/bounded-file-read";
+import {
+  holderPidMayBeAlive, ownerScope, provableOwnerScope, samePidSpace, startIdentityDiffers, startIdentityOf,
+  UNPROVABLE_OWNER_SCOPE,
+} from "../lib/process-holder.mjs";
+import { openVerifiedPidfd } from "../service/health-sentinel-linux";
 import type { OcxClaudeRemoteHostConfig } from "../types";
 
 /**
@@ -42,10 +48,14 @@ export function assertValidRemoteSshHost(host: string): string {
 }
 
 export function assertValidTunnelPort(port: number, label: string): number {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (!validTunnelPort(port)) {
     throw new ClaudeRemoteSshArgumentError(`${label} must be an integer port between 1 and 65535`);
   }
   return port;
+}
+
+function validTunnelPort(port: unknown): port is number {
+  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
 export interface BuildRemoteTunnelArgvOptions {
@@ -86,39 +96,49 @@ export interface RemoteTunnelPidRecord {
   remotePort: number;
   localProxyPort: number;
   startedAt: string;
+  argv?: readonly string[];
+  startIdentity?: string;
+  ownerScope?: object;
 }
 
 export function remoteTunnelsPidFilePath(configDir = getConfigDir()): string {
   return join(configDir, "claude-intercept", REMOTE_TUNNELS_PID_FILE);
 }
 
-export function readRemoteTunnelPids(configDir = getConfigDir()): RemoteTunnelPidRecord[] {
+/** An absent receipt is empty. Unreadable or malformed evidence may still describe a live tunnel. */
+function readPidReceipt(configDir: string): RemoteTunnelPidRecord[] | null {
   try {
-    const raw = readFileSync(remoteTunnelsPidFilePath(configDir), "utf8");
+    const raw = new TextDecoder("utf8", { fatal: true }).decode(
+      readBoundedRegularFileSync(remoteTunnelsPidFilePath(configDir), 1024 * 1024),
+    );
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return null;
     const out: RemoteTunnelPidRecord[] = [];
     for (const item of parsed) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
       const rec = item as Partial<RemoteTunnelPidRecord>;
-      if (isValidRemoteSshHost(rec.host)
-        && typeof rec.pid === "number" && Number.isInteger(rec.pid) && rec.pid > 1
-        && typeof rec.remotePort === "number" && Number.isInteger(rec.remotePort)
-        && typeof rec.localProxyPort === "number" && Number.isInteger(rec.localProxyPort)
-        && typeof rec.startedAt === "string") {
-        out.push({
-          host: rec.host,
-          pid: rec.pid,
-          remotePort: rec.remotePort,
-          localProxyPort: rec.localProxyPort,
-          startedAt: rec.startedAt,
-        });
-      }
+      if (!isValidRemoteSshHost(rec.host)
+        || typeof rec.pid !== "number" || !Number.isInteger(rec.pid) || rec.pid <= 1 || rec.pid > 0x7fffffff
+        || !validTunnelPort(rec.remotePort) || !validTunnelPort(rec.localProxyPort) || typeof rec.startedAt !== "string"
+        || (rec.argv !== undefined && (!Array.isArray(rec.argv) || !rec.argv.length || rec.argv.some(arg => typeof arg !== "string")))
+        || (rec.startIdentity !== undefined && (typeof rec.startIdentity !== "string" || !rec.startIdentity || rec.startIdentity.length > 80))
+        || (rec.ownerScope !== undefined && (!rec.ownerScope || typeof rec.ownerScope !== "object" || Array.isArray(rec.ownerScope)))) return null;
+      out.push({
+        host: rec.host, pid: rec.pid, remotePort: rec.remotePort, localProxyPort: rec.localProxyPort,
+        startedAt: rec.startedAt,
+        ...(rec.argv ? { argv: rec.argv } : {}),
+        ...(rec.startIdentity ? { startIdentity: rec.startIdentity } : {}),
+        ...(rec.ownerScope ? { ownerScope: rec.ownerScope } : {}),
+      });
     }
     return out;
-  } catch {
-    return [];
+  } catch (error) {
+    return isMissingPathError(error) ? [] : null;
   }
+}
+
+export function readRemoteTunnelPids(configDir = getConfigDir()): RemoteTunnelPidRecord[] {
+  return readPidReceipt(configDir) ?? [];
 }
 
 function persistRemoteTunnelPids(configDir: string, records: readonly RemoteTunnelPidRecord[]): void {
@@ -133,59 +153,78 @@ function persistRemoteTunnelPids(configDir: string, records: readonly RemoteTunn
   } catch { /* best-effort persistence */ }
 }
 
-function defaultIsPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1) return false;
+function readTunnelArgv(pid: number): readonly string[] | undefined {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-function defaultIsOurTunnelPid(pid: number): boolean {
-  if (process.platform === "win32") return false;
-  try {
-    const res = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 1500 });
-    if (res.status !== 0) return false;
-    const cmd = (res.stdout ?? "").trim();
-    return /\bssh\b/.test(cmd) && cmd.includes("ExitOnForwardFailure=yes");
-  } catch {
-    return false;
-  }
+    if (process.platform !== "linux") return;
+    const command = new TextDecoder("utf-8", { fatal: true }).decode(
+      readBoundedRegularFileSync(`/proc/${pid}/cmdline`, 64 * 1024),
+    );
+    if (command.endsWith("\0") && command.length > 1) return command.slice(0, -1).split("\0");
+  } catch { /* keep unreadable processes in reconciliation */ }
 }
 
 export interface ReapOrphanTunnelsDeps {
   isPidAlive?: (pid: number) => boolean;
-  isOurTunnelPid?: (pid: number) => boolean;
+  readArgv?: (pid: number) => readonly string[] | undefined;
+  readStartIdentity?: (pid: number) => string | undefined;
+  ownScope?: ReturnType<typeof ownerScope>;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
 }
 
-/**
- * Reap orphaned reverse SSH tunnel processes left behind by a prior unclean shutdown.
- * Verifies PID identity before sending SIGTERM so a recycled PID is never touched.
- */
-export function reapOrphanRemoteTunnels(
-  configDir = getConfigDir(),
-  deps: ReapOrphanTunnelsDeps = {},
-): number {
-  const records = readRemoteTunnelPids(configDir);
-  if (records.length === 0) return 0;
-  const isPidAlive = deps.isPidAlive ?? defaultIsPidAlive;
-  const isOurTunnelPid = deps.isOurTunnelPid ?? defaultIsOurTunnelPid;
-  const kill = deps.kill ?? ((pid: number, signal: NodeJS.Signals) => { process.kill(pid, signal); });
-  let reaped = 0;
-  for (const record of records) {
-    if (record.pid <= 1 || record.pid === process.pid) continue;
-    if (!isPidAlive(record.pid)) continue;
-    if (!isOurTunnelPid(record.pid)) continue;
-    try {
-      kill(record.pid, "SIGTERM");
-      reaped += 1;
-    } catch { /* already gone */ }
+function signalVerifiedTunnel(pid: number, matches: () => boolean, kill?: ReapOrphanTunnelsDeps["kill"]): boolean {
+  if (kill) {
+    if (!matches()) return false;
+    kill(pid, "SIGTERM");
+    return true;
   }
-  persistRemoteTunnelPids(configDir, []);
-  return reaped;
+  if (process.platform !== "linux") return false;
+  const target = openVerifiedPidfd(pid, matches);
+  if (target.kind !== "bound") return false;
+  try { return target.handle.terminate(15) === "terminated"; } finally { target.handle.close(); }
+}
+
+function reconcileOrphans(records: readonly RemoteTunnelPidRecord[], signalled: Set<RemoteTunnelPidRecord>, deps: ReapOrphanTunnelsDeps) {
+  const alive = deps.isPidAlive ?? holderPidMayBeAlive;
+  const readArgv = deps.readArgv ?? readTunnelArgv;
+  const readStart = deps.readStartIdentity ?? startIdentityOf;
+  const ownScope = deps.ownScope ?? ownerScope();
+  let sent = 0;
+  const retained = records.filter(record => {
+    const { pid, argv, startIdentity } = record;
+    const scoped = samePidSpace(record.ownerScope, ownScope);
+    if (record.ownerScope !== undefined && !scoped) return true;
+    if (!alive(pid)) return false;
+    if (!scoped || !startIdentity) return true;
+    const currentStart = readStart(pid);
+    const staleIdentity = deps.readStartIdentity
+      ? currentStart !== undefined && currentStart !== startIdentity
+      : currentStart !== startIdentity && startIdentityDiffers(pid, startIdentity);
+    if (staleIdentity) return false;
+    if (pid === process.pid || currentStart !== startIdentity || !argv || signalled.has(record)) return true;
+    const matches = (): boolean => {
+      const currentArgv = readArgv(pid);
+      return currentArgv?.length === argv.length && argv.every((arg, index) => arg === currentArgv[index])
+        && readStart(pid) === startIdentity;
+    };
+    try {
+      if (signalVerifiedTunnel(pid, matches, deps.kill)) {
+        signalled.add(record);
+        sent++;
+      }
+    } catch { /* preserve until a later read confirms the process exited */ }
+    return true;
+  });
+  for (const record of signalled) if (!retained.includes(record)) signalled.delete(record);
+  return { retained, sent };
+}
+
+/** Signal only matching orphans and retain their records until their exit is confirmed. */
+export function reapOrphanRemoteTunnels(configDir = getConfigDir(), deps: ReapOrphanTunnelsDeps = {}): number {
+  const records = readPidReceipt(configDir);
+  if (records === null) return 0;
+  const { retained, sent } = reconcileOrphans(records, new Set(), deps);
+  persistRemoteTunnelPids(configDir, retained);
+  return sent;
 }
 
 export interface TunnelChildProcess {
@@ -195,6 +234,21 @@ export interface TunnelChildProcess {
 }
 
 export type TunnelSpawnImpl = (argv: readonly string[]) => TunnelChildProcess;
+
+/** A failed signal also emits `error`. Only an exit or a failed spawn settles ownership. */
+export function watchTunnelChildExit(
+  child: Pick<ChildProcess, "pid" | "on" | "once">,
+  onExit: (code: number | null, signal: NodeJS.Signals | null) => void,
+): void {
+  let settled = false;
+  const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (settled) return;
+    settled = true;
+    onExit(code, signal);
+  };
+  child.once("exit", finish);
+  child.on("error", () => { if (child.pid === undefined) finish(1, null); });
+}
 
 function defaultTunnelSpawn(argv: readonly string[]): TunnelChildProcess {
   const [command, ...args] = argv;
@@ -212,14 +266,7 @@ function defaultTunnelSpawn(argv: readonly string[]): TunnelChildProcess {
       try { return child.kill(signal); } catch { return false; }
     },
     onExit(cb) {
-      let fired = false;
-      const done = (code: number | null, signal: NodeJS.Signals | null) => {
-        if (fired) return;
-        fired = true;
-        cb(code, signal, stderr.trim() || undefined);
-      };
-      child.once("exit", (code, signal) => done(code, signal));
-      child.once("error", err => done(1, null));
+      watchTunnelChildExit(child, (code, signal) => cb(code, signal, stderr.trim() || undefined));
     },
   };
 }
@@ -246,6 +293,7 @@ export interface ClaudeRemoteTunnelSupervisorOptions {
   stableAfterMs?: number;
   stopGraceMs?: number;
   reapOrphansOnCreate?: boolean;
+  orphanReapDeps?: ReapOrphanTunnelsDeps;
 }
 
 export interface ClaudeRemoteTunnelSupervisor {
@@ -262,7 +310,7 @@ interface ManagedTunnelEntry {
   state: RemoteTunnelState;
   child: TunnelChildProcess | null;
   pid: number | null;
-  startedAt: string | null;
+  pidRecord: RemoteTunnelPidRecord | null;
   attempts: number;
   backoffAttempt: number;
   lastConnectedAt: string | null;
@@ -284,27 +332,31 @@ export function createClaudeRemoteTunnelSupervisor(
   const stableAfterMs = options.stableAfterMs ?? DEFAULT_TUNNEL_STABLE_AFTER_MS;
   const stopGraceMs = options.stopGraceMs ?? DEFAULT_TUNNEL_STOP_GRACE_MS;
 
-  if (options.reapOrphansOnCreate) {
-    reapOrphanRemoteTunnels(configDir);
+  const reapDeps = options.orphanReapDeps ?? {};
+  const signalled = new Set<RemoteTunnelPidRecord>();
+  const initialReceipt = readPidReceipt(configDir);
+  let receiptBlocked = initialReceipt === null;
+  let orphans = initialReceipt ?? [];
+  if (options.reapOrphansOnCreate && orphans.length) {
+    orphans = reconcileOrphans(orphans, signalled, reapDeps).retained;
+    persistRemoteTunnelPids(configDir, orphans);
   }
 
   const entries = new Map<string, ManagedTunnelEntry>();
+  const stoppingRecords = new Set<RemoteTunnelPidRecord>();
   let supervisorStopped = false;
 
-  const flushPids = (): void => {
-    const records: RemoteTunnelPidRecord[] = [];
+  const trackedRecords = (): Set<RemoteTunnelPidRecord> => {
+    const records = new Set([...orphans, ...stoppingRecords]);
     for (const entry of entries.values()) {
-      if (entry.child && entry.pid && entry.pid > 1 && entry.startedAt && !entry.stopping) {
-        records.push({
-          host: entry.host,
-          pid: entry.pid,
-          remotePort: entry.remotePort,
-          localProxyPort: entry.localProxyPort,
-          startedAt: entry.startedAt,
-        });
-      }
+      if (entry.pidRecord) records.add(entry.pidRecord);
     }
-    persistRemoteTunnelPids(configDir, records);
+    return records;
+  };
+
+  const flushPids = (): void => {
+    if (readPidReceipt(configDir) === null) receiptBlocked = true;
+    if (!receiptBlocked) persistRemoteTunnelPids(configDir, [...trackedRecords()]);
   };
 
   const clearTimers = (entry: ManagedTunnelEntry): void => {
@@ -316,6 +368,33 @@ export function createClaudeRemoteTunnelSupervisor(
     if (supervisorStopped || entry.stopping) return;
     clearTimers(entry);
     entry.nextRetryAt = null;
+    const receipt = readPidReceipt(configDir);
+    if (receipt === null) {
+      receiptBlocked = true;
+      entry.lastError = "Waiting for the SSH tunnel PID record to become readable";
+      scheduleReconnect(entry);
+      return;
+    }
+    if (receiptBlocked) {
+      const identity = (record: RemoteTunnelPidRecord) => JSON.stringify([
+        record.host, record.remotePort, record.localProxyPort, record.pid, record.startedAt, record.startIdentity, record.ownerScope,
+      ]);
+      const tracked = new Set([...trackedRecords()].map(identity));
+      for (const record of receipt) {
+        if (!tracked.has(identity(record))) orphans.push(record);
+      }
+      receiptBlocked = false;
+    }
+    const conflicts = (record: RemoteTunnelPidRecord) => record.host === entry.host && record.remotePort === entry.remotePort;
+    if (orphans.some(conflicts)) {
+      orphans = reconcileOrphans(orphans, signalled, reapDeps).retained;
+      flushPids();
+    }
+    if (orphans.some(conflicts) || [...stoppingRecords].some(conflicts)) {
+      entry.lastError = "Waiting for the previous SSH tunnel to exit or be verified";
+      scheduleReconnect(entry);
+      return;
+    }
     entry.state = entry.attempts > 0 ? "reconnecting" : "starting";
     entry.attempts += 1;
     let argv: string[];
@@ -343,7 +422,14 @@ export function createClaudeRemoteTunnelSupervisor(
 
     entry.child = child;
     entry.pid = child.pid ?? null;
-    entry.startedAt = new Date().toISOString();
+    if (entry.pid && entry.pid > 1) {
+      const startIdentity = startIdentityOf(entry.pid);
+      entry.pidRecord = {
+        host: entry.host, pid: entry.pid, remotePort: entry.remotePort, localProxyPort: entry.localProxyPort,
+        startedAt: new Date().toISOString(), argv, ...(startIdentity ? { startIdentity } : {}),
+        ownerScope: provableOwnerScope() ?? UNPROVABLE_OWNER_SCOPE,
+      };
+    }
     flushPids();
 
     entry.stableTimer = setTimeout(() => {
@@ -361,7 +447,7 @@ export function createClaudeRemoteTunnelSupervisor(
         clearTimers(entry);
         entry.child = null;
         entry.pid = null;
-        entry.startedAt = null;
+        entry.pidRecord = null;
         flushPids();
       }
       const resolvers = entry.exitResolvers.splice(0);
@@ -402,6 +488,8 @@ export function createClaudeRemoteTunnelSupervisor(
       flushPids();
       return;
     }
+    const record = entry.pidRecord;
+    if (record) stoppingRecords.add(record);
     const exited = new Promise<void>(resolve => { entry.exitResolvers.push(resolve); });
     child.kill("SIGTERM");
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -415,6 +503,11 @@ export function createClaudeRemoteTunnelSupervisor(
       }),
     ]);
     if (graceTimer) clearTimeout(graceTimer);
+    if (record) stoppingRecords.delete(record);
+    if (entry.pidRecord) {
+      orphans.push(entry.pidRecord);
+      entry.pidRecord = null;
+    }
     entry.child = null;
     entry.pid = null;
     entry.state = "stopped";
@@ -460,7 +553,7 @@ export function createClaudeRemoteTunnelSupervisor(
           state: "starting",
           child: null,
           pid: null,
-          startedAt: null,
+          pidRecord: null,
           attempts: 0,
           backoffAttempt: 0,
           lastConnectedAt: null,
@@ -486,7 +579,7 @@ export function createClaudeRemoteTunnelSupervisor(
       supervisorStopped = true;
       const all = [...entries.values()];
       await Promise.all(all.map(stopEntry));
-      persistRemoteTunnelPids(configDir, []);
+      flushPids();
     },
   };
 }
