@@ -47,6 +47,10 @@ key-auth Responses route serializes Flex. Single and per-attempt estimates use i
 published rate only on an authoritative Flex echo. Operator rates and credit charges
 take precedence; missing price bands and ambiguous cache writes remain unpriced.
 
+GPT-6.3 Astra uses GPT-6.2 Astra's Standard rates, 2× Fast, and the same API-reference
+long-context rates above 272,000 input tokens. Native subscription quota still comes from
+OpenAI's account observations.
+
 ## Ultrafast
 
 `ULTRAFAST_PRICING_RULES` in `src/usage/expected-prices.ts` records OpenAI's published Ultrafast

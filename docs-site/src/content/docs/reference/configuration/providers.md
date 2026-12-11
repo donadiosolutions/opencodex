@@ -258,6 +258,11 @@ Kiro, CodeBuddy, Devin, TokenLab, Modelflare and GitHub Copilot also seed both m
 their own catalogs, mirroring each provider's GPT-6.1 Sol row; calls fail upstream until the
 provider serves them. No provider default changes.
 
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) is available as
+`gpt-6.3-astra` in Codex and on `openai-apikey`. The fork backport uses the Astra context and
+fixed reasoning limits above, supports text and image input, and offers Standard and Fast.
+Its Codex catalog row requires Codex 0.177.0 or later.
+
 [GPT-6.1 Sol](https://openai.com/index/introducing-gpt-6-1-sol/) (announced September 29, 2026)
 is the upgrade to GPT-6 Sol; Astra and Luna did not get a 6.1 release. It is listed as
 `gpt-6.1-sol` (**GPT-6.1-Sol**), ungated like Sol, and its row comes from the Codex catalog, where
