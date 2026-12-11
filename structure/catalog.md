@@ -53,9 +53,9 @@ provider-wide fallback. Exact model output limits precede the provider default o
   rows the snapshot lacks: `gpt-6-sol` and `gpt-6-luna` from the 2026-09-23 authenticated
   roster; `gpt-6.1-sol` from the 0.159.0 roster, corroborated by openai/codex `models.json` after
   #49318; `gpt-6.1-terra` from that file on 2026-10-27; and both GPT-6.2 rows from #62106.
-  The fork backports `gpt-6.3-astra` from openai/codex #67276 with the GPT-6.2 Astra
-  picker rank, text and image input, and fixed reasoning ladder. A wholesale snapshot re-pin
-  never erases them and a snapshot row for the same slug always wins;
+  The fork backports `gpt-6.3-astra` from openai/codex #67276 with the GPT-6.2 Astra picker rank,
+  text and image input, and fixed reasoning ladder. A bundled row for the same slug wins. Sync
+  promotes unchanged configured rows borrowed from GPT-6.2 Sol while preserving operator edits;
 - excludes retired `gpt-5.3-codex-spark` from native fallback, observed/cache rows, and
   account-selector projections, including retained sync and native restore;
 - upgrades either an observed selector-qualified `*/gpt-daybreak-blue-latest` account row or an

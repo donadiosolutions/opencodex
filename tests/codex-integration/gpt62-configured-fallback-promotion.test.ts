@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildCatalogEntries, upstreamNativeEntry } from "../../src/codex/catalog";
 import { mergeCatalogEntriesFromObservedState } from "../../src/codex/catalog/build-entries";
+import { shouldUpgradeToUpstreamEntry } from "../../src/codex/catalog/metadata";
 import { configuredNativeOpenAiDisplayName, setConfiguredNativeOpenAiModels } from "../../src/codex/catalog/native-models";
 import { neutralizeIdentity } from "../../src/adapters/identity";
 import type { RawEntry } from "../../src/codex/catalog/parsing";
@@ -47,6 +48,25 @@ function historicalConfiguredRow(slug: string): RawEntry {
     model_messages: { ...messages, instructions_template: neutralizeIdentity(messages.instructions_template as string) },
   };
 }
+
+test("Astra 6.3 replaces an unchanged configured row borrowed from GPT-6.2 Sol", () => {
+  const temporary = "gpt-6.3-before-registration";
+  const slug = "gpt-6.3-astra";
+  setConfiguredNativeOpenAiModels([temporary]);
+  let borrowed: RawEntry;
+  try {
+    borrowed = buildCatalogEntries(null, [temporary], []).find(row => row.slug === temporary)!;
+  } finally {
+    setConfiguredNativeOpenAiModels([]);
+  }
+  const prior = { ...borrowed, slug, display_name: configuredNativeOpenAiDisplayName(slug) };
+  const own = upstreamNativeEntry(slug)!;
+  expect(Bun.deepEquals(prior.model_messages, own.model_messages)).toBe(false);
+  expect(Bun.deepEquals(mergeRetained(prior).model_messages, own.model_messages)).toBe(true);
+  expect(mergeRetained({ ...prior, base_instructions: "Operator's instructions" }).base_instructions)
+    .toBe("Operator's instructions");
+  expect(shouldUpgradeToUpstreamEntry({ ...prior, context_window: 120_000 })).toBe(false);
+});
 
 for (const slug of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
   describe(`${slug} historical configured fallback`, () => {
