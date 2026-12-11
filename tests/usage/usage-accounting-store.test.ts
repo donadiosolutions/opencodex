@@ -66,13 +66,48 @@ test("compacted days and recent entries preserve every report and key lifetime c
   await expect(readUsageAccounting({ now, window: { since: old.timestamp, until: now } })).rejects.toBeInstanceOf(HistoricalUsagePrecisionError);
 });
 
+test("compacted and recent accounting preserve app detail and first-party Flex pricing", async () => {
+  const old = now - 20 * 86_400_000;
+  const named = (id: string, timestamp: number): PersistedUsageEntry => ({
+    ...entry(id, timestamp), client: "unknown", clientName: "curl",
+  });
+  const legacy = (id: string, timestamp: number): PersistedUsageEntry => ({
+    ...entry(id, timestamp), inboundProtocol: "responses",
+  });
+  const flex: PersistedUsageEntry = {
+    ...entry("flex"), provider: "openai-apikey", model: "gpt-5.4", client: "codex_cli",
+    usage: { inputTokens: 200_000, cacheReadInputTokens: 100_000, outputTokens: 10_000 },
+    tierOutcome: { firstPartyOpenAiFlexModel: "gpt-5.4", wireKind: "service-tier",
+      wireValue: "flex", responseServiceTier: "flex", fastOutcome: "not-requested", confirmation: "unknown" },
+  };
+  const builder = new UsageRollupBuilder({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, compactedBefore: now - 7 * 86_400_000 });
+  builder.add(named("old-name", old));
+  builder.add(legacy("old-wire", old));
+  const rows = [...builder.finish(), named("recent-name", now), legacy("recent-wire", now), flex];
+  writeFileSync(join(home, "usage.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const report = (await readUsageAccounting({ now })).accumulator.summarize("all", now);
+  expect(report.apps).toContainEqual(expect.objectContaining({ client: "unknown", name: "curl", requests: 2 }));
+  expect(report.apps).toContainEqual(expect.objectContaining({ client: "unclassified", legacyWire: "responses", requests: 2 }));
+  expect(report.apps.find(app => app.client === "codex")?.estimatedCostUsd).toBeCloseTo(.213, 10);
+
+  closeUsageAccountingStore();
+  const { Database } = await import("bun:sqlite");
+  const db = new Database(join(home, "usage-accounting.sqlite"));
+  try {
+    db.query("UPDATE accounting_meta SET key='checkpoint-v2' WHERE key='checkpoint-v3'").run();
+    db.exec("DELETE FROM accounting_entries");
+  } finally { db.close(); }
+  const rebuilt = await readUsageAccounting({ now });
+  expect(rebuilt.accumulator.summarize("all", now).apps).toEqual(report.apps);
+});
+
 test("a damaged checkpoint rebuilds without dropping or doubling entries", async () => {
   writeFileSync(join(home, "usage.jsonl"), JSON.stringify(entry("a")) + "\n");
   await readUsageAccounting({ now });
   closeUsageAccountingStore();
   const { Database } = await import("bun:sqlite");
   const db = new Database(join(home, "usage-accounting.sqlite"));
-  db.query("UPDATE accounting_meta SET value='{}' WHERE key='checkpoint-v2'").run();
+  db.query("UPDATE accounting_meta SET value='{}' WHERE key='checkpoint-v3'").run();
   db.close();
   expect((await readUsageAccounting({ now })).accumulator.summarize("all", now).summary.requests).toBe(1);
 });

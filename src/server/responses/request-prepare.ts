@@ -1,17 +1,18 @@
+import { isCodexDaybreakAlias, prepareCodexDaybreakWire } from "./codex-daybreak-wire";
+import { reconcileMainCodexAccountRuntimeState } from "../../codex/account-lifecycle";
 import { selectResponseReplayOwner } from "./replay-owner";
 import { isPlaintextV2AgentMessagesEnabled } from "../../config/multi-agent-surface";
-import { projectLocalModelRefusalLog } from "../request-log-failure-detail";
 import { attributePhysicalAttempt } from "../request-log-failure-attribution";
 import { failLinkTurnExpansion, markLinkTurnMissing } from "../link-turn";
-import { inputAdmissionRefusalMessage } from "./input-admission";
+import { preparedInputRefusal } from "./input-admission-response";
 import { clientFacingModelLabel, clientFacingModelText } from "../../lib/error-destination";
 import { markProxyError } from "../../lib/client-error-body";
 import { completeClaudeBridgePoolIdentity } from "../claude-bridge-pool-session";
-import type { HandleResponsesOptions, ResponsesRequestContext, ResponsesAdmissionState, ResponsesDispatchers } from "./core-options";
-import type { RequestLogContext } from "../request-log";
+import type { ResponsesRequestContext, ResponsesAdmissionState, ResponsesDispatchers } from "./core-options";
 import { addProtocolEntryReason } from "../../protocols/trace";
 import { admitsHostedAdvisor, scopedAnthropicServerTools } from "../messages-native-scope";
 import { advisorServerToolDestination } from "../../adapters/anthropic/advisor-tool";
+import { leaveDirectLaneIfRerouted, restoreDirectRequestConversation, routeEvidence } from "./request-prepare-direct-lane";
 import { capturePolicyRequestRoute, assertPolicyNormalizedRoute, recordPolicyPreparedDestination, policyCandidateRefusalResponse, markPolicyCandidateRefusal, MandatoryToolChoiceUnavailableError, mandatoryToolChoiceUnavailableResponse } from "./policy-request-scope";
 import {
   agentTaskRecoveryReplayScope,
@@ -58,7 +59,7 @@ import {
   fillHermesLogConversationFallback, nativeLogConversationIdFromHeaders, sessionIdHeaderFromRequest,
   promotePromptCacheKeySession, reasoningReplayConversationIdFromResponsesRequest,
 } from "../request-log-conversation";
-import { contextPrincipalIdOf, resolveContextPrincipal } from "../auth-cors";
+import { contextPrincipalIdOf } from "../auth-cors";
 
 import {
   isShadowSourceModel,
@@ -67,7 +68,7 @@ import {
   shouldInterceptShadowCall,
 } from "../../lib/shadow-call";
 import { sanitizeLogMetadataString } from "../../lib/redact";
-import { markFollowedShadowRoute, rememberConversationProvider, refreshConversationProvider, shadowCallTargetModel } from "./shadow-follow-conversation";
+import { markFollowedShadowRoute, rememberConversationProvider, refreshConversationProvider, resolveConversationRoutingContext, shadowCallTargetModel } from "./shadow-follow-conversation";
 import {
   hasUnreadableEncryptedAgentTask,
   sanitizeEncryptedContentInPlace,
@@ -90,10 +91,11 @@ import {
   previousResponseReplayPrefixLength,
   markBodyNonPersistable,
 } from "../../responses/state";
+import { assertModelNotDenied, modelDeniedResponse, ModelDeniedError, projectModelDeniedLog } from "../../lib/denied-models";
 import { formatErrorResponse } from "../../bridge";
 import { chatCanPreserveMandatoryToolChoice } from "./combo-required-tool-contract";
 import { mapCodexAuthContextErrorToResponse } from "./codex-auth-error";
-import type { OcxConfig, OcxParsedRequest } from "../../types";
+import type { OcxConfig } from "../../types";
 
 import { parseRequest } from "../../responses/parser";
 import { responsesHasFileImage, responsesHasInstructionImage } from "../../adapters/claude-cli/instruction-images";
@@ -182,7 +184,6 @@ import {
   CODEX_RESERVE_HELPER_UNSUPPORTED_MESSAGE,
   CODEX_RESERVE_OPT_IN_REQUIRED_MESSAGE,
 } from "../../codex/loopback-target";
-import { checkComboTargetInputAdmission, checkInputAdmission } from "./input-admission";
 import {
   admissionMayUseMeteredComboTargets,
   admissionModelDeniedResponse, projectAdmissionModelDeniedLog,
@@ -192,18 +193,16 @@ import {
   resolveAdmissionModelScope,
   routeAllowedByScope,
 } from "../admission-model-scope";
-import { nativeContextLimits } from "../../codex/catalog";
-
-import { streamingContextOverflowResponse } from "./context-overflow";
 import {
   preAuthUpstreamHostCircuitKey,
   upstreamHostCircuitOpenResponse,
-  applyCodexAccountGatedWireNormalization,
   codexLogAccountId,
 } from "./core-codex-account";
 import { acquireUpstreamHostAdmission } from "../../codex/upstream-host-health";
 import { applyCompactionRoutingOverride, compactionRoutingKeepsProviderIdentity } from "./compaction-routing";
 import { applyMainHardLockFallbackOverride } from "./main-hard-lock-routing";
+import { captureSessionProvenance, recordSessionSelection } from "./hard-lock-session-provenance";
+import { hardLockSideRerouteForResponses } from "./hard-lock-side-reroute";
 import { FallbackRefusedError, guardFallbackHop } from "../../routing/fallback-policy";
 import { codexAuthContextLogLabel } from "../../codex/account-label";
 import {
@@ -222,9 +221,7 @@ import { recordRouteAuth } from "../transaction-auth-capture";
 
 import { redactHostedImageDisplayPaths } from "../responses-hosted-image-display";
 
-import { prepareResponsesInput } from "./request-prepare-input";
-import { leaveDirectLaneIfRerouted, restoreDirectRequestConversation, routeEvidence } from "./request-prepare-direct-lane";
-
+import { prepareResponsesInput, reparseRecoveredInput } from "./request-prepare-input";
 /** Parses, selects, and admits one request without changing the dispatch policy. */
 export async function prepareResponsesRequest(
   requestContext: Pick<ResponsesRequestContext, "options" | "config" | "req" | "logCtx">,
@@ -255,7 +252,7 @@ export async function prepareResponsesRequest(
   options.responsesInstructionImage ||= responsesHasInstructionImage(body);
   options.responsesFileImage ||= responsesHasFileImage(body);
   // Remove display-only artifact paths before helpers, combo dispatch and upstream replay.
-  const originalSelector = options.mainHardLockFallbackOverride?.sourceModel ?? options.compactionRoutingOverride?.sourceModel
+  const originalSelector = options.compactionRoutingOverride?.sourceModel ?? options.mainHardLockFallbackOverride?.sourceModel
     ?? (options.comboAttempt || options.policyFallbackCandidate || options.internalDecisionCall || options.memoryModelPhase
       || options.visionDescribeTerminal || options.shadowCallIntercepted ? undefined
       : body && typeof body === "object" ? (body as { model?: unknown }).model : undefined);
@@ -274,6 +271,10 @@ export async function prepareResponsesRequest(
   if (inboundWire === "responses" && options.promptCacheKeyIsSharedCohort !== true) {
     promotePromptCacheKeySession(req.headers, body, options.admission);
   }
+  // Hard-lock side reroutes need the caller's own selection before any step rewrites it.
+  const hardLockProvenance = !concreteSelection && !options.internalDecisionCall && inboundWire === "responses"
+    ? captureSessionProvenance(req, config, options, body) : undefined;
+  recordSessionSelection(hardLockProvenance, config, (body as { model?: unknown } | null)?.model);
   if (!concreteSelection && !options.compactionRoutingOverride && inboundWire === "responses") {
     options.compactionRoutingOverride = applyCompactionRoutingOverride(body, req.headers, config, {
       endpoint: "responses",
@@ -326,6 +327,10 @@ export async function prepareResponsesRequest(
     && Array.isArray((body as { input?: unknown }).input)
     && ((body as { input: unknown[] }).input).some((item: unknown) =>
       typeof item === "object" && item !== null && (item as { type?: string }).type === "compaction_trigger");
+  if (hardLockProvenance && !memoryModelApplies) {
+    const refusal = await hardLockSideRerouteForResponses(req, config, options, body, hardLockProvenance);
+    if (refusal) return refusal;
+  }
   // Compaction may send the last client-visible bare model after a combo switch.
   // Configured selectors take precedence; otherwise recall before combo dispatch (#3891).
   if (!concreteSelection && !options.compactionRoutingOverride && body && typeof body === "object" && !Array.isArray(body)) {
@@ -355,7 +360,8 @@ export async function prepareResponsesRequest(
   // per-turn provenance; WS frames must not inherit the handshake's classification.
   const threadSpawn = isThreadSpawnRequest(req.headers);
   const preserveShadowModel = shadowCallPreservesSelectedModel(body, req.headers, options.inboundTransport === "websocket" ? "websocket" : undefined);
-  const shadowTargetModel = shadowCallTargetModel(config, req.headers, modelId => previewRouteModel(config, modelId));
+  const { replayPrincipal, shadowLocalScope, shadowConversation } = resolveConversationRoutingContext(req, config, options);
+  const shadowTargetModel = shadowCallTargetModel(config, shadowConversation, modelId => previewRouteModel(config, modelId));
   if (!concreteSelection && !options.compactionRoutingOverride && !options.internalDecisionCall && !preserveShadowModel && !memoryModelApplies && body && typeof body === "object" && !Array.isArray(body)) {
     const shadowIntercept = config.shadowCallIntercept;
     const rawShadowModel = (body as { model?: unknown }).model;
@@ -375,8 +381,13 @@ export async function prepareResponsesRequest(
       }
     }
   }
-  // Reserve hard-lock fallback for ordinary turns without a more specific route.
-  if (!concreteSelection && !options.compactionRoutingOverride && !isCompactionTrigger && !options.internalDecisionCall
+  // The hard-lock fallback owns ordinary turns only, and only after every more specific
+  // routing setting had its chance above: a shadow-intercepted, memory-phased, compaction
+  // or decision turn keeps its own destination, and an intercepted combo selector is
+  // already owned by the intercept. A spawned sub-agent turn names its model on purpose,
+  // the same reason the shadow intercept leaves it alone. Like the sites above it, this
+  // must run before comboIdFromRawBody reads `model`.
+  if (!concreteSelection && !options.compactionRoutingOverride && !options.mainHardLockFallbackOverride && !isCompactionTrigger && !options.internalDecisionCall
     && !shadowCallIntercepted && !shadowCallMatches && !memoryModelApplies && !threadSpawn && inboundWire === "responses") {
     try {
       options.mainHardLockFallbackOverride = await applyMainHardLockFallbackOverride(
@@ -397,12 +408,16 @@ export async function prepareResponsesRequest(
     return markProxyError(formatErrorResponse(400, "invalid_request_error", "A JEV decision model cannot be a JEV combo"));
   }
   if (comboId && Object.hasOwn(config.combos ?? {}, comboId)) {
+    if (options.compactionRecoveryTargetProvider !== undefined) {
+      return markProxyError(formatErrorResponse(400, "invalid_request_error", "Compaction recovery requires a provider model"));
+    }
     options.onRequestBodyRead?.();
     // The Antigravity direct lane is decided for one concrete route; a body that reached a combo
     // goes through the combo's own child loop with the full bridge conversation.
     restoreDirectRequestConversation(options, body, logCtx);
     return requestDispatchers.handleComboResponses(req, body, comboId, config, logCtx, {
       ...options,
+      ...(shadowLocalScope ? { shadowFollowLocalScope: shadowLocalScope } : {}),
       // Concrete combo child selectors no longer match the shadow source model. Carry the
       // interception decision explicitly so provider-specific helper isolation still applies.
       shadowCallIntercepted,
@@ -419,8 +434,6 @@ export async function prepareResponsesRequest(
   // parent all present the same parent id. `codexConversationIdentity` already reads this header
   // for the same reason, and a surface that must tell siblings apart needs it too (#5033).
   const inboundOwnThreadId = req.headers.get("thread-id")?.trim() || undefined;
-  const replayPrincipal = options.replayPrincipal
-    ? options.replayPrincipal.clientPrincipalId : resolveContextPrincipal(req, config, options.admission);
   const strictReplay = options.plaintextV2Decision ?? isPlaintextV2AgentMessagesEnabled(config);
   const { replayOwnerKey, replayConnectionScope } = selectResponseReplayOwner(strictReplay, replayPrincipal, inboundOwnThreadId, options);
   const replayThreadId = strictReplay ? inboundOwnThreadId : inboundClientThreadId;
@@ -457,8 +470,8 @@ export async function prepareResponsesRequest(
         const { model, reasoning } = body as { model?: unknown; reasoning?: unknown };
         try {
           const parsed = parseRequest({ model, reasoning });
-          logCtx.requestedModel ??= options.mainHardLockFallbackOverride?.sourceModel
-            ?? options.compactionRoutingOverride?.sourceModel ?? parsed.modelId;
+          logCtx.requestedModel ??= options.compactionRoutingOverride?.sourceModel
+            ?? options.mainHardLockFallbackOverride?.sourceModel ?? parsed.modelId;
           logCtx.requestedEffort ??= parsed.options.reasoning;
           if (!concreteSelection && !memoryModelApplies && !shadowCallMatches
             && !resolveComboId(config, parsed.modelId) && !resolvePolicyProfileId(config, parsed.modelId)) {
@@ -530,7 +543,8 @@ export async function prepareResponsesRequest(
   if (parsed._reasoningReplayScope) {
     // Keyless loopback has no replay owner unless the caller volunteers a verified API key.
     // Clear any prior holder identity too: a shared capacity budget must never grant replay access.
-    parsed._reasoningReplayScope = { ...parsed._reasoningReplayScope, clientPrincipalId: replayPrincipal };
+    const keylessLoopback = !replayPrincipal && options.admission?.kind === "loopback";
+    parsed._reasoningReplayScope = { ...parsed._reasoningReplayScope, clientPrincipalId: replayPrincipal, keylessLoopback };
   }
   // Prefer a pre-populated id (routed Claude) over Responses headers that may be
   // absent or synthetically injected (session_id from prompt_cache_key). A Hermes-only id
@@ -539,8 +553,8 @@ export async function prepareResponsesRequest(
   fillHermesLogConversationFallback(logCtx, req.headers);
   // A rewritten turn logs the selector the client asked for, so the usage log never
   // claims the operator typed the fallback model themselves.
-  logCtx.requestedModel = options.mainHardLockFallbackOverride?.sourceModel
-    ?? options.compactionRoutingOverride?.sourceModel ?? parsed.modelId;
+  logCtx.requestedModel = options.compactionRoutingOverride?.sourceModel
+    ?? options.mainHardLockFallbackOverride?.sourceModel ?? parsed.modelId;
   logCtx.requestedEffort = parsed.options.reasoning;
   recordRequestedReasoning(logCtx, parsed.options.reasoning, readConfiguredCodexEffort());
   // Base the pre-serialization spend reservation on the caller's output limit when supplied (#4707).
@@ -648,6 +662,11 @@ export async function prepareResponsesRequest(
     return { from, to: selector, pinned: true };
   };
   const captureInboundRoutePolicy = (candidate: RouteResult, captureRequestPolicy = true): RouteResult => {
+    const recoveryProvider = options.compactionRecoveryTargetProvider;
+    if (recoveryProvider !== undefined && (candidate.providerName !== recoveryProvider
+      || candidate.credentialDomainRewrite || candidate.combo || candidate.routeKind === "policy")) {
+      throw new Error("Compaction recovery target no longer resolves to the selected provider");
+    }
     // Router-collapsed aliases bypass the combo loop. Re-pick before capturing destination
     // policy so random/RR cannot refuse while an unmetered target is still usable.
     const collapsed = candidate.combo && config.combos?.[candidate.combo.comboId];
@@ -706,7 +725,7 @@ export async function prepareResponsesRequest(
     // Fast-only keys authorize the same billed lane that final normalization serializes.
     assertRouteAllowedByScope(admissionScope, inboundSelector, {
       providerName: candidate.providerName,
-      modelId: previewXaiOauthWireModel(parsed, candidate, config, inboundWire),
+      modelId: previewXaiOauthWireModel(parsed, candidate, config, inboundWire, options.comboSpeedTiers),
     });
     if (candidate.combo) {
       const quotaOnly = config.combos?.[candidate.combo.comboId]?.quotaOnlyFallback === true;
@@ -797,7 +816,7 @@ export async function prepareResponsesRequest(
     if (parsed._compactionRequest === true || options.compactionRoutingOverride) parsed._cursorIsolateConversation = true;
     route = memoryRoute ?? shadowRoute ?? resolveRoute(options.policyFallbackCandidate
       ? `${options.policyFallbackCandidate.provider}/${options.policyFallbackCandidate.model}` : parsed.modelId);
-    if (!shadowRoute && !memoryRoute && !options.shadowCallIntercepted && !options.memoryModelPhase && !options.compactionRoutingOverride && !options.internalDecisionCall && (preserveShadowModel || !isShadowSourceModel(parsed.modelId, _sci?.sourceModels))) rememberConversationProvider(config, req.headers, route.providerName);
+    if (!shadowRoute && !memoryRoute && !options.shadowCallIntercepted && !options.memoryModelPhase && !options.compactionRoutingOverride && !options.internalDecisionCall && (preserveShadowModel || !isShadowSourceModel(parsed.modelId, _sci?.sourceModels))) rememberConversationProvider(shadowConversation, route.providerName);
     // A copy, since final normalization rewrites the route in place.
     if (options.comboChildRoute) Object.assign(options.comboChildRoute, { route: { ...route }, identity: comboToolLoopRouteIdentity(route) });
     // Selection-free hard-lock preflight grants no hop. Enforce the actual ranked destination
@@ -857,6 +876,7 @@ export async function prepareResponsesRequest(
     const policyRefusal = policyCandidateRefusalResponse(err);
     if (policyRefusal) return policyRefusal;
     if (err instanceof AdmissionModelDeniedError) return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(err, logCtx));
+    if (err instanceof ModelDeniedError) return modelDeniedResponse(projectModelDeniedLog(err, logCtx, clientFacingModelText(inboundSelector)));
     if (err instanceof NoAvailableComboTargetsError) {
       return comboUnavailable(err.comboId, undefined, err.exclusion);
     }
@@ -1021,6 +1041,8 @@ export async function prepareResponsesRequest(
       resolver: options.resolveCodexModelEntitlements ?? resolveCodexModelEntitlements,
     });
     const fallbackNow = Date.now();
+    // Retire evidence from a replaced physical login while the selection admission is held.
+    if (!nativeMainReadsForbidden) reconcileMainCodexAccountRuntimeState();
     subagentFallbackAccountPreview = (modelId, previewNow, modelEligibleAccountIds) => previewCodexAccountForRequest(
       codexRequestAffinityKey(previewAuthHeaders, config, options.codexAuthPolicy ?? config, { accountId: route.codexAccountId, modelId, admission: options.admission, requestScopedMainCredential: previewRequestScopedMainCredential }) ?? null,
       config,
@@ -1029,15 +1051,13 @@ export async function prepareResponsesRequest(
       {
         ...previewSelectionOptions,
         modelEligibleAccountIds,
-        // Per CANDIDATE model, like the scope and the eligible set above: the preference is
-        // model-specific, so hoisting it out of the closure would score every fallback
-        // candidate against the requested model's evidence and diverge from final auth (#4768).
-        // Under the same native-main read fence final auth applies: the reader validates each
-        // cached roster against the account's current credential, and for main that is a
-        // synchronous read of the stored token. A preview that read it would both cross the
-        // fence and score main differently than the resolution it is supposed to predict.
+        // Each candidate needs its own model-specific evidence, matching final auth (#4768).
+        // Apply final auth's main read fence to keep preview and resolution consistent.
         deniedModelAccountIds: cachedDeniedCodexAccountIdsForModel(modelId, previewNow, {
           excludeAccountIds: nativeMainReadsForbidden ? new Set([MAIN_CODEX_ACCOUNT_ID]) : undefined,
+        }),
+        observedDeniedModelAccountIds: cachedDeniedCodexAccountIdsForModel(modelId, previewNow, {
+          excludeAccountIds: nativeMainReadsForbidden ? new Set([MAIN_CODEX_ACCOUNT_ID]) : undefined, observedOnly: true,
         }),
       },
       modelId,
@@ -1077,7 +1097,7 @@ export async function prepareResponsesRequest(
     if (fallback?.to && (fallback.pinned || !slugsEquivalent(fallback.to, route.modelId))) {
       try {
         route = captureInboundRoutePolicy(routeSelector(fallback.to));
-        refreshConversationProvider(config, req.headers, route.providerName, options.abortSignal?.aborted || req.signal.aborted);
+        refreshConversationProvider(shadowConversation, route.providerName, options.abortSignal?.aborted || req.signal.aborted);
         leaveDirectLaneIfRerouted(options, route, parsed, logCtx);
         credentialDomainWasRewritten = true;
         logCtx.routeDecision = route.routeDecision;
@@ -1086,6 +1106,7 @@ export async function prepareResponsesRequest(
         const policyRefusal = policyCandidateRefusalResponse(err);
         if (policyRefusal) return policyRefusal;
         if (err instanceof AdmissionModelDeniedError) return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(err, logCtx));
+        if (err instanceof ModelDeniedError) return modelDeniedResponse(projectModelDeniedLog(err, logCtx, clientFacingModelText(inboundSelector)));
         if (err instanceof NoAvailableComboTargetsError) {
           return comboUnavailable(err.comboId, undefined, err.exclusion);
         }
@@ -1188,29 +1209,7 @@ export async function prepareResponsesRequest(
     // parser exception cannot leave a future recording path holding an unmarked plaintext body.
     markBodyNonPersistable(body);
     try {
-      const reparsed = parseRequest(body);
-      const kept: Array<keyof OcxParsedRequest> = [
-        "_previousResponseInputExpanded",
-        "_providerContinuation",
-        "_providerContinuationCandidate",
-        "_providerContinuationOwner",
-        "_cursorConversationId",
-        "_clientThreadId",
-        "_codexOwnThreadId",
-        "_promptCacheKeyIsSharedCohort",
-        "_cursorClientThreadId",
-        "_reasoningReplayScope",
-        "_cursorIsolateConversation",
-        "_stripReasoningEncryptedContent",
-        "_portableCompaction",
-      ];
-      for (const key of kept) {
-        if (parsed[key] !== undefined) {
-          (reparsed as unknown as Record<string, unknown>)[key] = parsed[key];
-        }
-      }
-      bindTurnTerminationScope(reparsed, resolvedConversationId);
-      parsed = reparsed;
+      parsed = reparseRecoveredInput(body, parsed, resolvedConversationId);
     } catch {
       unreadableEncryptedAgentTask = true;
     }
@@ -1279,35 +1278,7 @@ export async function prepareResponsesRequest(
       );
       if (!unreadableEncryptedAgentTask) {
         try {
-          const reparsed = parseRequest(body);
-          const kept: Array<keyof OcxParsedRequest> = [
-            "_plaintextV2Decision",
-            "_plaintextV2EverPrepared",
-            "_previousResponseInputExpanded",
-            "_providerContinuation",
-            "_providerContinuationCandidate",
-            "_providerContinuationOwner",
-            "_cursorConversationId",
-            "_clientThreadId",
-            "_codexOwnThreadId",
-            "_promptCacheKeyIsSharedCohort",
-            "_cursorClientThreadId",
-            "_reasoningReplayScope",
-            "_admissionPrincipalId",
-            "_nativeReasoningRetention",
-            "_cursorIsolateConversation",
-            "_stripReasoningEncryptedContent",
-            "_portableCompaction",
-            "_codexNewHistory",
-            "_proxyOwnedSystemPrompt",
-          ];
-          for (const key of kept) {
-            if (parsed[key] !== undefined) {
-              (reparsed as unknown as Record<string, unknown>)[key] = parsed[key];
-            }
-          }
-          bindTurnTerminationScope(reparsed, resolvedConversationId);
-          parsed = reparsed;
+          parsed = reparseRecoveredInput(body, parsed, resolvedConversationId);
           if (!verifyRecoveredAgentTaskDelivery(parsed, recoveryResult)) {
             discardRecoveryCache();
             unreadableEncryptedAgentTask = true;
@@ -1393,6 +1364,8 @@ export async function prepareResponsesRequest(
                 retainAccountForUploadedFiles: conversationCarriesUploadedFiles(parsed._rawBody),
               };
               const recoveryNow = Date.now();
+              if (!recoveryRequestScopedMainCredential && !recoveryNativeMainBlocked
+                && recoverySelectionAdmission?.mainProfileDraining !== true) reconcileMainCodexAccountRuntimeState();
               // Carry the entitlement filter through recovery too (#2509/#2623). The scope was
               // already re-previewed per candidate here; the ELIGIBLE-ACCOUNT set was not, so a
               // recovered assignment could select an account that is not entitled to the model
@@ -1416,6 +1389,11 @@ export async function prepareResponsesRequest(
                       || recoverySelectionAdmission?.mainProfileDraining === true
                       ? new Set([MAIN_CODEX_ACCOUNT_ID])
                       : undefined,
+                  }),
+                  observedDeniedModelAccountIds: cachedDeniedCodexAccountIdsForModel(modelId, previewNow, {
+                    excludeAccountIds: recoveryRequestScopedMainCredential || recoveryNativeMainBlocked
+                      || recoverySelectionAdmission?.mainProfileDraining === true ? new Set([MAIN_CODEX_ACCOUNT_ID]) : undefined,
+                    observedOnly: true,
                   }),
                 },
                 modelId,
@@ -1458,7 +1436,7 @@ export async function prepareResponsesRequest(
           if (fallback?.to && (fallback.pinned || !slugsEquivalent(fallback.to, route.modelId))) {
             try {
               route = captureInboundRoutePolicy(routeSelector(fallback.to));
-              refreshConversationProvider(config, req.headers, route.providerName, options.abortSignal?.aborted || req.signal.aborted);
+              refreshConversationProvider(shadowConversation, route.providerName, options.abortSignal?.aborted || req.signal.aborted);
               leaveDirectLaneIfRerouted(options, route, parsed, logCtx);
               credentialDomainWasRewritten = true;
               logCtx.routeDecision = route.routeDecision;
@@ -1467,6 +1445,7 @@ export async function prepareResponsesRequest(
               const policyRefusal = policyCandidateRefusalResponse(err);
               if (policyRefusal) return policyRefusal;
               if (err instanceof AdmissionModelDeniedError) return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(err, logCtx));
+              if (err instanceof ModelDeniedError) return modelDeniedResponse(projectModelDeniedLog(err, logCtx, clientFacingModelText(inboundSelector)));
               if (err instanceof NoAvailableComboTargetsError) {
                 discardRecoveryCache();
                 return comboUnavailable(err.comboId, undefined, err.exclusion);
@@ -1493,14 +1472,7 @@ export async function prepareResponsesRequest(
               input: encryptedAgentInputBeforeRecovery,
             };
             copyPreviousResponseReplayProvenance(plaintextBody, body);
-            const nativeReparse = parseRequest(body);
-            for (const key of kept) {
-              if (parsed[key] !== undefined) {
-                (nativeReparse as unknown as Record<string, unknown>)[key] = parsed[key];
-              }
-            }
-            bindTurnTerminationScope(nativeReparse, resolvedConversationId);
-            parsed = nativeReparse;
+            parsed = reparseRecoveredInput(body, parsed, resolvedConversationId);
           }
           logAgentTaskRecoveryDiagnostic({
             traceId: agentTaskRecoveryTraceId,
@@ -1684,6 +1656,7 @@ export async function prepareResponsesRequest(
     inboundTransport: options.inboundTransport,
     claudeGoAffinity: options.claudeGoAffinity,
     droidDefaultEffort: options.droidDefaultEffort,
+    comboSpeedTiers: options.comboSpeedTiers,
   });
   try {
     assertPolicyNormalizedRoute(policyScope, admittedPolicyRoute, route);
@@ -1708,6 +1681,7 @@ export async function prepareResponsesRequest(
   const scopedDestination = parsed._wireModelOverride === undefined
     ? route
     : { providerName: route.providerName, modelId: parsed._wireModelOverride };
+  let daybreakDestination: { providerName: string; modelId: string } | undefined;
   // Synthetic turns keep the original client envelope label across provider normalization.
   if (options.compactionRoutingOverride || options.mainHardLockFallbackOverride || options.clientResponseModelLabel
     || options.internalDecisionCall || options.memoryModelPhase || options.visionDescribeTerminal
@@ -1773,39 +1747,9 @@ export async function prepareResponsesRequest(
     && isCodexReserveOptInMissing(options.codexAuthPolicy ?? config, route.modelId, options.admission)) {
     return markProxyError(formatErrorResponse(400, "invalid_request_error", CODEX_RESERVE_OPT_IN_REQUIRED_MESSAGE));
   }
-  // Refuse an input that cannot plausibly fit the model context window before spending auth,
-  // circuit budget, or upstream bandwidth on a turn the provider will reject anyway (#1412).
-  //
-  // Compaction turns are exempt: Codex sends compaction_trigger BECAUSE context is full, so
-  // refusing the turn that shrinks the context would deadlock the client against the very
-  // limit this gate reports — it would be told to compact and then denied the compaction.
-  if (parsed._compactionRequest !== true) {
-    // A combo child is the one caller that can afford a strict gate: skipping a target it
-    // cannot fit is safe before any upstream bytes are sent, and the ladder continues. A
-    // direct request has nowhere to go, so it keeps the loose pathological-input gate.
-    const inputAdmission = options.comboAttempt && options.comboContextDegraded !== true
-      ? checkComboTargetInputAdmission(parsed, route.provider, route.providerName, parsed.modelId, nativeContextLimits(config))
-      : checkInputAdmission(parsed, route.provider, route.providerName, parsed.modelId, nativeContextLimits(config));
-    if (!inputAdmission.admitted) {
-      // #1524: this is a LOCAL preflight refusal, not an upstream verdict. A policy or combo
-      // fallback must be able to skip this candidate and try one whose context window fits,
-      // instead of treating the first incompatible candidate as the end of the chain. The
-      // distinct code is what lets the fallback layer tell the two apart -- an upstream
-      // `context_length_exceeded` still stops, because retrying it elsewhere is guesswork.
-      projectLocalModelRefusalLog(logCtx, inboundSelector);
-      if (clientRequestedStream && !options.comboAttempt) {
-        return streamingContextOverflowResponse(
-          clientFacingModelText(inboundSelector),
-          translatorBudget,
-        );
-      }
-      return markProxyError(formatErrorResponse(
-        413,
-        "input_admission_refused",
-        inputAdmissionRefusalMessage(inputAdmission, inboundSelector),
-      ), "input");
-    }
-  }
+  const inputRefusal = () => preparedInputRefusal(parsed, route, config, options, inboundSelector, clientRequestedStream, translatorBudget, logCtx);
+  const aliasLimit = inputRefusal();
+  if (aliasLimit) return aliasLimit;
   const preAuthHostKey = preAuthUpstreamHostCircuitKey(route, config);
   if (preAuthHostKey) {
     const admission = acquireUpstreamHostAdmission(
@@ -1850,12 +1794,37 @@ export async function prepareResponsesRequest(
     if (mapped) return mapped;
     throw error;
   }
-  applyCodexAccountGatedWireNormalization(parsed, route, logCtx);
+  if (isCanonicalOpenAiForwardProvider(route.provider) && isCodexDaybreakAlias(route.modelId)) {
+    try {
+      await prepareCodexDaybreakWire(parsed, route.provider, selectedForwardHeaders, logCtx, admissionState.authCtx, substituteMainCredential);
+      daybreakDestination = { providerName: route.providerName, modelId: parsed.modelId };
+      if (!routeAllowedByScope(admissionScope, daybreakDestination)) {
+        releaseCodexAuthContextProbeLease(admissionState.authCtx);
+        return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(new AdmissionModelDeniedError(inboundSelector, daybreakDestination), logCtx));
+      }
+      const concreteLimit = inputRefusal();
+      if (concreteLimit) {
+        releaseCodexAuthContextProbeLease(admissionState.authCtx);
+        return concreteLimit;
+      }
+    } catch (error) {
+      releaseCodexAuthContextProbeLease(admissionState.authCtx);
+      const refusal = mapCodexAuthContextErrorToResponse(error, { now: Date.now() });
+      if (refusal) return refusal;
+      throw error;
+    }
+  }
+  const wireDestination = { providerName: route.providerName, modelId: parsed._wireModelOverride ?? parsed.modelId };
   try {
-    recordPolicyPreparedDestination(policyScope, route.providerName, parsed._wireModelOverride ?? parsed.modelId);
+    assertModelNotDenied(config.deniedModels, clientFacingModelText(inboundSelector), wireDestination);
+    recordPolicyPreparedDestination(policyScope, wireDestination.providerName, wireDestination.modelId);
   } catch (error) {
     const policyRefusal = policyCandidateRefusalResponse(error);
     if (policyRefusal) return policyRefusal;
+    if (error instanceof ModelDeniedError) {
+      releaseCodexAuthContextProbeLease(admissionState.authCtx);
+      return modelDeniedResponse(projectModelDeniedLog(error, logCtx));
+    }
     throw error;
   }
   logCtx.provider = route.codexAccountNamespace
@@ -1909,7 +1878,7 @@ export async function prepareResponsesRequest(
   const collapsedPick = route.combo;
   const admittedPick = comboRouteAdmissions.get(route);
   const admittedQuotaOnly = admittedPick?.quotaOnly ?? collapsedCombo?.quotaOnlyFallback === true;
-  if (options.comboAttempt || collapsedPick) {
+  if (options.comboAttempt || collapsedPick || daybreakDestination) {
     const admission = options.admission;
     const sendRefusal = (): Response | undefined => {
       const liveConfig = advisorPlanRootConfig(config);
@@ -1917,6 +1886,9 @@ export async function prepareResponsesRequest(
       // A key listed at admission and removed since has no live scope left to intersect.
       if ((keyListedAtAdmission && !admittedKeyListed(liveConfig)) || !routeAllowedByScope(liveScope, scopedDestination)) {
         return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(new AdmissionModelDeniedError(inboundSelector, scopedDestination), logCtx));
+      }
+      if (daybreakDestination && !routeAllowedByScope(liveScope, daybreakDestination)) {
+        return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(new AdmissionModelDeniedError(inboundSelector, daybreakDestination), logCtx));
       }
       if (!collapsedPick) return undefined;
       // A pinned continuation must reach the target that issued its calls. Its selector is re-resolved from

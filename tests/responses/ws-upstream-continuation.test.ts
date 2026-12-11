@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { codexWsUpstreamFetch } from "../../src/server/responses/ws-upstream";
+import { createTurnReplayState, runInTurnReplayScope, runOutsideTurnReplay, sealTurnReplay } from "../../src/lib/turn-replay-gate";
+import { TurnReplaySealedError } from "../../src/server/responses/send-admission";
+import { providerFetch } from "../../src/server/responses/fetch-helpers";
 import { codexWsPool } from "../../src/server/responses/codex-ws-pool";
 import { NativeSteeringChannel } from "../../src/server/responses/native-steering";
 import { NativeSteeringReplay } from "../../src/server/responses/native-steering-replay";
@@ -133,6 +136,53 @@ test.each(["previous_response_not_found", "unsupported_persisted_item_context"])
   expect(Socket.all[1]!.frames[0]!.input).toEqual(input);
   expect(Socket.all[1]!.frames[0]!.previous_response_id).toBeUndefined();
   expect(paced).toBe(1); expect(guarded).toBeGreaterThanOrEqual(3);
+});
+
+test.each(["admitted", "refused", "missing"] as const)("legacy cold recovery uses its own physical receipt when %s", async outcome => {
+  const previous = process.env.OCX_CODEX_WS_INCREMENTAL_INPUT;
+  process.env.OCX_CODEX_WS_INCREMENTAL_INPUT = "1";
+  try {
+    const initial: unknown[] = [], recovery: unknown[] = [];
+    let permits = 0;
+    const send = providerFetch({ adapter: "openai-responses", baseUrl: "https://chatgpt.com/backend-api/codex" }, "1.4.4", {
+      onPhysicalDispatch: body => initial.push(JSON.parse(String(body))),
+      onRecoveryPhysicalDispatch: body => recovery.push(JSON.parse(String(body))),
+      captureCodexWsRecovery: () => outcome === "missing" ? undefined : async retry => {
+        if (outcome === "refused") return false;
+        await retry(() => { permits++; });
+        return true;
+      },
+    });
+    await (await send(URL, init())).text();
+    initial.length = 0;
+    Socket.onSend = (socket, frame) => frame.previous_response_id
+      ? queueMicrotask(() => socket.emit({ type: "error", status: 400, error: { code: "previous_response_not_found" } }))
+      : socket.complete();
+    const input = [first, replayCall(1), result(1)];
+    const response = await send(URL, init(input));
+    expect(await response.text()).toContain(outcome === "admitted" ? "response.completed" : "previous_response_not_found");
+    expect(initial).toEqual([Socket.all[0]!.frames[1]]);
+    expect(permits).toBe(outcome === "admitted" ? 1 : 0);
+    expect(Socket.all).toHaveLength(outcome === "admitted" ? 2 : 1);
+    expect(recovery).toEqual(outcome === "admitted" ? [Socket.all[1]!.frames[0]] : []);
+    if (outcome === "admitted") expect(Socket.all[1]!.frames[0]!.input).toEqual(input);
+  } finally {
+    if (previous === undefined) delete process.env.OCX_CODEX_WS_INCREMENTAL_INPUT;
+    else process.env.OCX_CODEX_WS_INCREMENTAL_INPUT = previous;
+  }
+});
+
+test("cold continuation keeps the originating turn admission across detached socket callbacks", async () => {
+  await drain();
+  const turn = createTurnReplayState();
+  Socket.onSend = socket => runOutsideTurnReplay(() => queueMicrotask(() => socket.emit({
+    type: "error", status: 400, error: { code: "previous_response_not_found" },
+  })));
+  const response = runInTurnReplayScope(turn, () => request(init([first, replayCall(1), result(1)]), true,
+    undefined, undefined, async () => { sealTurnReplay("body-veto", turn); }));
+  await expect(response).rejects.toBeInstanceOf(TurnReplaySealedError);
+  expect(Socket.all).toHaveLength(1);
+  expect(Socket.all[0]!.frames).toHaveLength(2);
 });
 
 test.each(["other_error", "server_error", "unsupported_persisted_item_context"])("other precommit errors do not replay without a matching parent parameter: %s", async code => {

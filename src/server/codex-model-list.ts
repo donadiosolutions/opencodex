@@ -9,7 +9,7 @@ import { loadCatalogTemplate } from "../codex/catalog/bundled";
 import { applyNativeVisibility, nativeContextLimits } from "../codex/catalog/metadata";
 import { readCatalog, readCodexCatalogPath, type CatalogModel } from "../codex/catalog/parsing";
 import { readNativeBaseline, retainedNativeSourcePriorities } from "../codex/catalog/native-priority";
-import { resolveMultiAgentMode } from "../config/multi-agent-surface";
+import { resolveMultiAgentMode, resolveMultiAgentModeByModel } from "../config/multi-agent-surface";
 import { resolveRoutedCatalogDefaults } from "../config/schema/routed-catalog-defaults";
 
 interface CodexModelListInput {
@@ -49,14 +49,14 @@ export function buildCodexModelList({
     websocketsEnabled(config), maMode, exactComboSlugs, accountSelectors,
     suppressedBareNativeSlugs, new Set(), limits, accountNativeSlugs,
     accountNativeSlugsBySelector, config.keepNativeChatGptOnV1 === true, config.modelPickerOrder,
-    nativeSource, resolveRoutedCatalogDefaults(config),
+    nativeSource, resolveRoutedCatalogDefaults(config), resolveMultiAgentModeByModel(config),
   );
   if (roster) {
     const { snapshot: modelEntitlements, accountTargets } = roster;
     applyNativeRosterCapabilities(entries, modelEntitlements, accountTargets, limits);
     applyAccountModelMetadata(entries, modelEntitlements, accountTargets, bareEligibleAccountIds);
     applyNativeAccessPrograms(entries, modelEntitlements, accountTargets);
-    applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds);
+    applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, goOrdered);
   }
   return { models: omitDisabledNativeCatalogEntries(applyNativeVisibility(entries, disabledModels, accountSelectors.length > 0, new Set(accountNativeSlugs)), config) };
 }

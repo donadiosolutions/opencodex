@@ -1,3 +1,4 @@
+import { diagnosticValueAllowed, repeatsRequestSentValue } from "./request-log-terminal-status";
 import { observeDiagnosticIdentifier, type TransactionDiagnosticsV1 } from "../diagnostics/transaction";
 
 // Provider text is not a diagnostic enum, even when it looks like a safe token.
@@ -41,8 +42,20 @@ function numeric(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
-function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown): void {
+export function upstreamDiagnosticTextAllowed(text: string, ctx?: object): boolean {
+  return diagnosticValueAllowed(text) && !(ctx && repeatsRequestSentValue(ctx, text));
+}
+
+export function observeUpstreamIdentifier(raw: unknown, ctx?: object): ReturnType<typeof observeDiagnosticIdentifier> {
   const result = observeDiagnosticIdentifier(raw);
+  if (result.value && !upstreamDiagnosticTextAllowed(result.value, ctx)) {
+    return { state: "redacted" };
+  }
+  return result;
+}
+
+function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown, ctx?: object): void {
+  const result = observeUpstreamIdentifier(raw, ctx);
   if (result.state === "excluded") return;
   d.fieldAvailability[field] = { status: result.state, source: "upstream" };
   if (result.value) d[field] = result.value;
@@ -51,8 +64,8 @@ function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown): v
   if (result.state === "truncated") d.captureTruncated = true;
 }
 
-function label(d: TransactionDiagnosticsV1, field: string, raw: unknown, allowed: Set<string>): void {
-  if (typeof raw === "string" && allowed.has(raw)) set(d, field, raw);
+function label(d: TransactionDiagnosticsV1, field: string, raw: unknown, allowed: Set<string>, ctx?: object): void {
+  if (typeof raw === "string" && allowed.has(raw) && observeUpstreamIdentifier(raw, ctx).value === raw) set(d, field, raw);
   else if (raw !== undefined && raw !== null) {
     delete d[field];
     d.fieldAvailability[field] = { status: "redacted", source: "upstream" };
@@ -61,25 +74,25 @@ function label(d: TransactionDiagnosticsV1, field: string, raw: unknown, allowed
 }
 
 /** Observe a fixed header set. Trace header lists contain names only, never values. */
-export function captureUpstreamHeaders(d: TransactionDiagnosticsV1, headers: Headers): void {
+export function captureUpstreamHeaders(d: TransactionDiagnosticsV1, headers: Headers, ctx?: object): void {
   for (const header of REQUEST_HEADERS) {
     const value = headers.get(header);
     if (value === null) continue;
     set(d, "requestIdHeader", header);
-    identifier(d, "upstreamRequestId", value);
+    identifier(d, "upstreamRequestId", value, ctx);
     break;
   }
   const names: string[] = [];
   for (const [header, field] of [["x-trace-id", "traceId"], ["x-span-id", "spanId"]] as const) {
     const raw = headers.get(header);
-    if (raw !== null) { names.push(header); identifier(d, field, raw); }
+    if (raw !== null) { names.push(header); identifier(d, field, raw, ctx); }
   }
   const traceparent = headers.get("traceparent");
   if (traceparent !== null) {
     names.push("traceparent");
     const match = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/.exec(traceparent);
     if (match && !/^0+$/.test(match[1]!) && !/^0+$/.test(match[2]!)) {
-      identifier(d, "traceId", match[1]); identifier(d, "spanId", match[2]);
+      identifier(d, "traceId", match[1], ctx); identifier(d, "spanId", match[2], ctx);
     }
   }
   if (names.length) set(d, "upstreamTraceHeaders", names);
@@ -97,7 +110,7 @@ export function captureUpstreamHeaders(d: TransactionDiagnosticsV1, headers: Hea
 }
 
 /** Bounded structural error/usage capture; no body text, policy guesses, or billing. */
-export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload: unknown): void {
+export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload: unknown, ctx?: object): void {
   const p = object(payload);
   if (!p) return;
   const nested = object(own(p, "response"));
@@ -106,9 +119,9 @@ export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload
   if (error) {
     set(d, "errorOrigin", "upstream");
     set(d, "errorEnvelopeSchema", nested ? "response.error" : "error");
-    label(d, "upstreamErrorCode", own(error, "code"), ERROR_LABELS);
-    label(d, "errorType", own(error, "type"), ERROR_LABELS);
-    label(d, "errorParam", own(error, "param"), ERROR_PARAMS);
+    label(d, "upstreamErrorCode", own(error, "code"), ERROR_LABELS, ctx);
+    label(d, "errorType", own(error, "type"), ERROR_LABELS, ctx);
+    label(d, "errorParam", own(error, "param"), ERROR_PARAMS, ctx);
     const message = own(error, "message");
     if (typeof message === "string") {
       // Measure only the bounded prefix; content itself never enters diagnostics.
@@ -125,8 +138,8 @@ export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload
       const value = own(error, key);
       if (numeric(value) && numeric(value * multiplier)) set(d, field, value * multiplier);
     }
-    identifier(d, "upstreamRequestId", own(error, "request_id"));
-    identifier(d, "upstreamEventId", own(error, "event_id"));
+    identifier(d, "upstreamRequestId", own(error, "request_id"), ctx);
+    identifier(d, "upstreamEventId", own(error, "event_id"), ctx);
     const names: string[] = [];
     let inspected = 0;
     for (const key in error) {
@@ -137,13 +150,13 @@ export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload
       }
       if (!Object.hasOwn(error, key) || ERROR_KEYS.has(key)) continue;
       if (key.length <= 64 && /^[a-z][a-z0-9_]*$/.test(key)
-        && observeDiagnosticIdentifier(key).state === "observed") names.push(key);
+        && observeUpstreamIdentifier(key, ctx).state === "observed") names.push(key);
       else d.redactionApplied = true;
     }
     d.unknownErrorFieldNames = names;
   }
   label(d, "incompleteReason", own(object(own(response, "incomplete_details")), "reason"),
-    INCOMPLETE_REASONS);
+    INCOMPLETE_REASONS, ctx);
 
   const usageValue = own(response, "usage") ?? own(object(own(p, "message")), "usage");
   const usage = object(usageValue);

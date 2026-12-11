@@ -13,8 +13,9 @@ import { httpStatusFromTerminalError } from "../lib/errors";
 import { version as proxyVersion } from "../../package.json";
 import { observeDecodedRequestBody } from "./request-decompress";
 import type { RequestPacingObserver } from "../providers/request-pacing";
-import { captureUpstreamHeaders, captureUpstreamPayloadFacts } from "./transaction-upstream-facts";
+import { captureUpstreamHeaders, captureUpstreamPayloadFacts, observeUpstreamIdentifier, upstreamDiagnosticTextAllowed } from "./transaction-upstream-facts";
 import { summarizeRequestShape } from "./request-shape";
+import { isLinkTurnContext } from "./link-turn";
 import { captureClientHeaders, captureClientMetadata } from "./transaction-client-capture";
 import { initializeRecoveryAvailability, captureRecoveryDispatch, captureReplayRestoration, finishRecoveryCapture } from "./transaction-recovery-capture";
 import { recordAuthSend } from "./transaction-auth-capture";
@@ -258,8 +259,8 @@ function activeSend(ctx: RequestLogContext): DiagnosticSendV1 | undefined {
   return activeAttemptSend(ctx.activeAttempt);
 }
 
-function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown, source: "client" | "upstream", first = false): string | undefined {
-  const result = observeDiagnosticIdentifier(raw);
+function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown, source: "client" | "upstream", first = false, ctx?: RequestLogContext): string | undefined {
+  const result = source === "upstream" ? observeUpstreamIdentifier(raw, ctx) : observeDiagnosticIdentifier(raw);
   if (result.state === "excluded") return undefined;
   if (!first || d[field] === undefined) {
     d.fieldAvailability[field] = { status: result.state, source };
@@ -484,8 +485,8 @@ export function recordUpstreamResponse(ctx: RequestLogContext, response: Respons
     if (transport === "http") d.httpStatus = response.status;
     d.upstreamHeadersAt = Date.now();
     d.upstreamContentType = response.headers.get("content-type")?.split(";")[0];
-    const id = identifier(d, "upstreamRequestId", response.headers.get("x-request-id") ?? response.headers.get("openai-request-id"), "upstream");
-    captureUpstreamHeaders(d, response.headers);
+    const id = identifier(d, "upstreamRequestId", response.headers.get("x-request-id") ?? response.headers.get("openai-request-id"), "upstream", false, ctx);
+    captureUpstreamHeaders(d, response.headers, ctx);
     for (const [header, field] of [["x-ratelimit-limit-requests", "requestLimit"], ["x-ratelimit-limit-tokens", "tokenLimit"]]) {
       const value = response.headers.get(header!);
       if (value !== null && /^\d+(?:\.\d+)?$/.test(value)) d[field!] = Number(value);
@@ -530,8 +531,8 @@ export function recordProtocolEvent(ctx: RequestLogContext, payload: unknown, by
     // Event IDs are not response IDs. Only an explicit response object or JSON
     // response carries its ID here; standalone events use response_id.
     const responseId = synthetic ? undefined : identifier(d, "upstreamResponseId",
-      p.response ? response.id : (!type || p.object === "response") ? p.id : p.response_id, "upstream", true);
-    const eventId = synthetic ? undefined : identifier(d, "upstreamEventId", p.event_id, "upstream");
+      p.response ? response.id : (!type || p.object === "response") ? p.id : p.response_id, "upstream", true, ctx);
+    const eventId = synthetic ? undefined : identifier(d, "upstreamEventId", p.event_id, "upstream", false, ctx);
     // A caller trigger is a request, never evidence that compaction completed.
     // Observe only the completed output contract, with bounded inspection and no payload retention.
     if ((type === "response.completed" && Array.isArray(response.output)
@@ -561,10 +562,16 @@ export function recordProtocolEvent(ctx: RequestLogContext, payload: unknown, by
       if (Number.isSafeInteger(p.sequence_number) && p.sequence_number >= 0) d.lastEventSequence = p.sequence_number;
     }
     if (!synthetic && type === "response.created") d.upstreamRequestAccepted = true;
-    if (response.model) applyDiagnosticObservation(d, { responseModel: response.model });
-    if (response.reasoning?.effort) applyDiagnosticObservation(d, { responseEffort: response.reasoning.effort });
+    for (const [field, raw] of [["responseModel", response.model], ["responseEffort", response.reasoning?.effort]] as const) {
+      if (!raw) continue;
+      if (typeof raw === "string" && (raw.length > 2048 || !upstreamDiagnosticTextAllowed(raw, ctx))) {
+        delete d[field];
+        d.fieldAvailability[field] = { status: "redacted", source: "upstream" };
+        d.redactionApplied = true;
+      } else applyDiagnosticObservation(d, { [field]: raw });
+    }
     if (!synthetic) {
-      captureUpstreamPayloadFacts(d, payload);
+      captureUpstreamPayloadFacts(d, payload, ctx);
       if (response.usage && d.usageSource === "upstream") {
         d.usageReportedAt = Date.now(); if (responseId) d.lastKnownUsageResponseId = responseId;
       }
@@ -688,6 +695,16 @@ export function recordReceivedBytes(ctx: RequestLogContext, bytes: number): void
 export function finalizeDiagnostics(ctx: RequestLogContext, status: number, requestId: string, start: number, terminal = false): void {
   captureSafely(() => {
     const d = diagnostics(ctx, requestId, start);
+    // Remote Link exposes thread/turn correlation only through its keyed log references.
+    if (ctx.link || isLinkTurnContext(ctx)) {
+      for (const field of ["codexThreadId", "codexTurnId", "codexSessionId", "parentThreadId"]) {
+        if (d[field] !== undefined) {
+          delete d[field];
+          d.fieldAvailability[field] = { status: "redacted", source: "client" };
+          d.redactionApplied = true;
+        }
+      }
+    }
     if (ctx.activeAttempt && !sealedCredentialRefusals.has(ctx.activeAttempt)) {
       const owner = sendOwners.get(ctx.activeAttempt);
       if (owner && owner.attemptId === ctx.activeAttempt.attemptId) ctx.activeAttempt.sendCount = owner.sendCount;

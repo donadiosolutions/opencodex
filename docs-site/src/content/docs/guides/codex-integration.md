@@ -751,13 +751,27 @@ from `codexClientCompaction`, which changes Codex's provider form.
 }
 ```
 
-Use an independently configured, authorized model with enough context for the failed input.
+In **Proxy details → Compaction and reasoning → Compaction recovery**, select a recovery model,
+enable recovery and save. The switch also lets you disable recovery while keeping the selected
+model. If a saved model is unavailable, you can still disable recovery. Select an available
+model before enabling it again. If a save times out, **Retry** reads the current setting and keeps
+your edits. If **Save** is available, use it to apply the selection on screen, even if the earlier
+request never arrived. If another save finishes first, review the current selection and save again.
+The picker excludes providers that handle both compaction
+protocols natively and selectors that resolve to a combo, including a combo alias matching
+a provider model ID. If a saved selector becomes a combo alias, the proxy skips recovery for
+that selector. Use an independently configured, authorized model with
+enough context for the failed input.
 Enabling recovery permits that model's provider to receive the compaction history and charge
 for the extra attempt when recovery runs; ordinary successful compactions incur no extra call.
 The option is off when absent or disabled. The existing authenticated management API accepts
 this block through `PUT /api/settings`; send `compactionRecovery: null` to remove it. A direct
 file edit should follow the normal stopped-proxy configuration workflow. This setting does not
 change sign-in, the conversation's ordinary model, Codex's provider ID, or the desktop composer.
+
+An explicit retry veto from the emergency model reaches the client as `x-should-retry: false`.
+A buffered `upstream_reset_replay_refused` also defaults to 429/false. With `replayRefusalRetryable` enabled,
+that code can return HTTP 502 and `x-should-retry: true` when no explicit veto was received. Provider diagnostics stay out of the client response.
 
 Recovery does not replay after cancellation, semantic output, tool side effects, an exhausted
 send budget, or an authentication, admission or policy refusal. Generic `400` errors do not
@@ -1212,6 +1226,10 @@ has reached Codex the turn is never sent again. If every attempt is declined, Co
 the same error it would have received without the retries. Native compact requests move to
 another Pool account on a server error in the same way.
 
+### HTTP 403 before a response starts
+
+A ChatGPT Responses HTTP 403 with no recognized authentication code still fails the current request. An empty or unrecognized refusal alone does not put the account into **Needs reauthentication**. An account-qualified request stays on the selected account. If ChatGPT explicitly reports that the current stored credential was invalidated, OpenCodex still asks the user to sign in again.
+
 ### Runtime agent instances (Codex 0.164+)
 
 Codex 0.164 can sign each request with a runtime agent assertion when
@@ -1508,11 +1526,13 @@ If the new OAuth credential's authenticated usage lookup confirms an exhausted 5
 
 `ocx account refresh openai` and `ocx account list openai --quota --refresh` only read usage. Model validation spends quota and requires a human dashboard session: open `ocx gui` and click **Refresh quotas** after recovery. For a headless host, access its dashboard from your browser; an admin token alone does not authorize validation. Validation can complete while an account is paused without resuming or selecting it. Model authorization failures remain visible until successful validation or reauthentication clears them.
 
-In **Codex Set → Multi-auth**, enable the **Codex credits** switch in the **Codex Auth** header to display each main and pool account’s latest observed credits. It is off by default and persists as `showCodexCredits`. The balance is a locale-formatted number, with Unlimited or an overage warning when reported. The bar indicates availability. Hiding credits changes display only, and a new login waits for its own observation.
+In **Codex → Multi-auth**, enable **Show balances** to show credit information for main and pool accounts with credentials. It is off by default and persists as `showCodexCredits`. An overage-limit warning takes precedence and includes the balance only if one is available. Otherwise, the card shows **Unlimited** if reported, then a numeric balance (including zero), or **Not reported** if no balance is available. This switch does not authorize spending.
 
 For Business and Enterprise workspaces reported as `business`, the usage service can return a group-based individual spending limit in place of ordinary rate-limit windows. OpenCodex uses that limit for the primary monthly quota. If the credit summary has no usable balance, the credits row uses a valid remaining amount from that individual limit. A reached limit with an omitted or null usage percentage shows 100%. An invalid percentage supplies no new monthly reading.
 
-When an account reaches 100% on a usage window and still holds credits, upstream keeps serving it and draws the balance. OpenCodex does not let that happen by default: an account at 100% is switched out while its primary weekly or monthly window or its 5-hour window is full, and used again once that window resets. The order of the other accounts does not change, and when no other account is available, selection finds none rather than spending credits. A request for the main account is refused like a hard-lock refusal until the reset. A full 5-hour window without a reset time holds an account only while that reading is fresh. Allowing the main account does not lift its hard lock (on by default at 98%), which still stops it first; turn the lock off if the main account should spend credits (a lock at 100% still stops it at 100%). To let accounts keep working from their credits, turn on **Use credits** next to the **Codex credits** switch in the Codex Auth header. The switch allows every account. To choose accounts one by one, open an account card's **⋯** menu and use **Use credits after limit** there; the header switch shows a middle position when only some accounts are on. An account allowed to spend carries a **Uses credits** badge on its card. New accounts start off. The choice is stored in `creditCodexAccountIds` and never redeems reset credits; the **Codex credits** display switch only shows balances and never changes routing.
+When an account reaches 100% on a usage window and still holds credits, upstream keeps serving it and draws the balance. OpenCodex does not let that happen by default: an account at 100% is switched out while its primary weekly or monthly window or its 5-hour window is full, and used again once that window resets. The order of the other accounts does not change, and when no other account is available, selection finds none rather than spending credits. A request for the main account is refused like a hard-lock refusal until the reset. A full 5-hour window without a reset time holds an account only while that reading is fresh. Allowing the main account does not lift its hard lock (on by default at 98%), which still stops it first; turn the lock off if the main account should spend credits (a lock at 100% still stops it at 100%). To allow all current accounts to keep working from their credits, turn on **Allow overage** in **Codex → Multi-auth**. To choose accounts one by one, open an account card's **⋯** menu and use **Use credits after limit** there. The header switch shows a middle position when only some accounts are on. **Overage allowed** marks permission, not current spending. New accounts start off. The choice is stored in `creditCodexAccountIds` and never redeems a usage reset.
+
+The **Resets** count opens a read-only list of available usage resets. Each row shows the reported title or a generic label, and the local expiry time if available. **Review reset** opens the confirmation. To redeem manually, confirm with **Redeem 1 reset**. With `resetCreditAutoRedeem.enabled` turned on, the server can also redeem an eligible main-account reset automatically before it expires.
 
 For an opted-in, unpaused main account with a full usage window, the background recovery cycle renews spendable credit observations from three minutes of age, even while the dashboard is closed. It prepares a valid token before the authenticated usage lookup so the balance can be observed again before its five-minute freshness limit. Missing, zero, restricted or retracted credits keep the account eligible for recovery lookups under the existing retry backoff. Requests remain refused until a fresh positive balance or unlimited credits are observed; `has_credits` alone or approximate message counts do not prove a spendable balance. With consent on, this credit-evidence refusal's `Retry-After` is at most five minutes, or a sooner included-quota reset; without consent it still follows the included-quota reset. A failed or incomplete lookup does not refresh old balance evidence. The separate main-account hard lock, needs-reauth quarantine and upstream retry delays still apply. This metadata lookup does not send a model validation request or set or clear the account's needs-reauth state.
 
@@ -1524,10 +1544,32 @@ Refresh the main account's quota in Codex Auth after changing your ChatGPT plan.
 authenticated usage response confirms a long window has replaced the five-hour window,
 opencodex removes the old five-hour reading from both request admission and account selection.
 An allowed response with primary and secondary windows can omit the optional tertiary window.
-This recovery uses your included plan allowance and does not require enabling **Use credits**.
+This recovery uses your included plan allowance and does not require enabling **Allow overage**.
+
+For stored ChatGPT Team accounts, OpenCodex checks the workspace balance when the usage API reports credits but leaves the balance blank. This check does not enable spending or redeem a reset.
 Partial or invalid usage data retains the previous block until recovery is confirmed.
 
 Stored accounts with **Use credits after limit** enabled renew their credit evidence on the existing background cycle once an included usage window is exhausted and the credit observation is at least three minutes old. In **Direct** mode this also covers stored accounts explicitly bound in `codexAccountNamespaces`, such as a sub-account selector. You can keep Direct mode and separate main/sub identities; this does not enable Pool routing or refresh unbound accounts. Paused and reauthentication-required accounts are skipped. Metadata reads do not validate pending accounts or send model requests. Failed reads retain backoff and requests still need fresh spendable credits; ordinary response usage headers do not renew the credit balance timestamp.
+
+### Use credits last across the pool
+
+If you don't have a `codexPool` section yet, create it with
+`ocx config set codexPool '{"creditsLast":true}'`. If it already exists, use
+`ocx config set codexPool.creditsLast true` to preserve the other pool settings.
+
+This optional setting is off by default. With it on, automatic Pool routing prefers accounts
+that have not reached a known included usage limit within the applicable model cohort.
+For automatic Daybreak selection, the newest eligible model is chosen first. If that cohort
+contains only accounts that would spend credits, an older model with included usage does not
+take precedence. Within a cohort, an account with included usage is preferred over a higher-priority
+account at its limit that allows credit spending. The configured order and strategy still apply
+within each usage group. Unmeasured accounts are not assumed to be exhausted.
+
+An existing conversation can move on its next turn if its current account would spend credits
+and another eligible account can serve without doing so or downgrading the model. This can cost a warm prompt cache.
+Active responses aren't interrupted. Exact account routes, an effective manual selection,
+Direct mode, and account-owned attachments keep their existing behavior. The setting does not
+enable credit spending on any account or redeem usage resets.
 
 ### Cancelling main-account device reauthentication
 
@@ -1673,9 +1715,7 @@ Do not rewrite an active paginated rollout or thread row to migrate those conver
 
 ## Experimental native mid-turn steering
 
-For a compatible model on the canonical ChatGPT forward route, and a client
-that sends `response.steer`, enable both options in `~/.opencodex/config.json` and restart
-OpenCodex before starting a fresh turn:
+For a compatible model on the canonical ChatGPT forward route, and a client that sends `response.steer`, enable both options in `~/.opencodex/config.json` and restart OpenCodex before starting a fresh turn:
 
 ```json
 {
@@ -1684,76 +1724,26 @@ OpenCodex before starting a fresh turn:
 }
 ```
 
-Merge these keys into the existing configuration; do not replace your provider/account settings.
-This option is off by default. It forwards steering to the same explicitly configured native WebSocket
-connection and selected account, preserving automatic successor responses and pending
-saved-tool-result continuations. Acceptance means queued, not yet applied.
+Merge these keys into the existing configuration; do not replace your provider/account settings. This option is off by default. It forwards steering to the same explicitly configured native WebSocket connection and selected account, preserving automatic successor responses and pending saved-tool-result continuations. Acceptance means queued, not yet applied.
 
-Supply the required tool results or approval decisions **once per parent**, on the same lane.
-Results can arrive before `response.steer.pending`: the relay also matches the completed
-parent's advertised calls and approvals. A `name` on a pending function-output stub is
-optional on the result, as in the native schema. Additional user messages may accompany
-these results; system/developer messages, duplicate results and unrelated call IDs are refused.
-Do not rerun tools or resend accepted steering text. Model, account, tool declarations and routing stay unchanged. Validated generation settings
-may change in an explicit saved-result continuation as described below. Other changes
-require an explicitly stopped or finished turn and normal new dispatch. Multiple independent conversations use independent connections.
+Supply the required tool results or approval decisions **once per parent**, on the same lane. Results can arrive before `response.steer.pending`: the relay also matches the completed parent's advertised calls and approvals. A `name` on a pending function-output stub is optional on the result, as in the native schema. A `local_shell_call` accepts its saved result as either `local_shell_call_output` or `function_call_output` with the same `call_id`. A `function_call` still requires `function_call_output`. Additional user messages may accompany these results; system/developer messages, duplicate results and unrelated call IDs are refused. Do not rerun tools or resend accepted steering text. Model, account, tool declarations and routing stay unchanged. Validated generation settings may change in an explicit saved-result continuation as described below. Other changes require an explicitly stopped or finished turn and normal new dispatch. Multiple independent conversations use independent connections.
 
-HTTP fallback, noncanonical gateways, public API-key routes, translated models, sidecars, Combo attempts and plaintext V2
-restoration do not support this option. It does not add steering capability to a model or
-a client that lacks it. Unsupported routes return a protocol error rather than silently
-ignoring input. Disconnected or timed-out delivery may be unknown: never automatically
-resubmit tools or steering text. Pending controls have per-submission absolute 90-second confirmation deadlines;
-saved-tool-result waits have a 30-minute cap.
+HTTP fallback, noncanonical gateways, public API-key routes, translated models, sidecars, Combo attempts and plaintext V2 restoration do not support this option. It does not add steering capability to a model or a client that lacks it. Unsupported routes return a protocol error rather than silently ignoring input. Disconnected or timed-out delivery may be unknown: never automatically resubmit tools or steering text. Pending controls have per-submission absolute 90-second confirmation deadlines; saved-tool-result waits have a 30-minute cap.
 
-The implementation has synthetic protocol and regression coverage, not live Astra/client
-certification. Keep the option disabled for production work until your client/model path
-has been verified. Set `codexNativeSteering` to `false` and restart to restore the existing
-single-response relay; no account or conversation files need to be deleted.
+The implementation has synthetic protocol and regression coverage, not live Astra/client certification. Keep the option disabled for production work until your client/model path has been verified. Set `codexNativeSteering` to `false` and restart to restore the existing single-response relay; no account or conversation files need to be deleted.
 
 
 ### Steering confirmation deadlines and retained context
 
-Each submitted steer has a fixed 90-second acknowledgement window. Other output
-and additional steers do not extend it. Once accepted, the input remains queued
-while the current response reaches a safe boundary; ordinary stream-idle checks
-still apply. After the response ends, the successor must begin within 90 seconds.
-A request for tool results or approval allows 30 minutes from the first such
-notification. Repeated notices do not renew this wait. Submitting saved results
-starts a new 90-second successor window, including local pacing/auth checks.
-Missing acknowledgements remain subject to their earlier individual deadlines.
+Each submitted steer has a fixed 90-second acknowledgement window. Other output and additional steers do not extend it. Once accepted, the input remains queued while the current response reaches a safe boundary; ordinary stream-idle checks still apply. After the response ends, the successor must begin within 90 seconds. A request for tool results or approval allows 30 minutes from the first such notification. Repeated notices do not renew this wait. Submitting saved results starts a new 90-second successor window, including local pacing/auth checks. Missing acknowledgements remain subject to their earlier individual deadlines.
 
-The owned connection itself has no absolute lifetime cap. Up to 128 responses may share it, and
-each may legitimately consume its own acknowledgement, successor, stream-idle and required-input
-waits, so the per-stage deadlines above compose to a worst case on the order of tens of hours.
-During that time the turn holds one physical socket and one pinned credential that cannot rotate,
-because the channel deliberately never re-enters account selection. Treat an enabled steering
-connection as a long-lived session resource rather than an ordinary bounded request.
+The owned connection itself has no absolute lifetime cap. Up to 128 responses may share it, and each may legitimately consume its own acknowledgement, successor, stream-idle and required-input waits, so the per-stage deadlines above compose to a worst case on the order of tens of hours. During that time the turn holds one physical socket and one pinned credential that cannot rotate, because the channel deliberately never re-enters account selection. Treat an enabled steering connection as a long-lived session resource rather than an ordinary bounded request.
 
-Steering frames also share the proxy's configured body and memory limits. A control frame above
-[`maxInboundBodyBytes`](/reference/inbound-body-admission/) is refused before
-it is parsed on an established control connection (an initial frame is still parsed before
-its type-based limit applies), and the reconstructed body sent upstream is refused when it exceeds
-[`maxUpstreamBodyBytes`](/reference/configuration/providers/). Each
-connection's replay journal is capped at 32 MiB and counted as pinned state against
-[`appOwnedMemoryBudgetMb`](/reference/configuration/server/); admitting a
-journal demotes evictable caches first rather than failing, and the aggregate across live journals
-is capped at 128 MiB regardless of the configured budget.
+Steering frames also share the proxy's configured body and memory limits. A control frame above [`maxInboundBodyBytes`](/reference/inbound-body-admission/) is refused before it is parsed on an established control connection (an initial frame is still parsed before its type-based limit applies), and the reconstructed body sent upstream is refused when it exceeds [`maxUpstreamBodyBytes`](/reference/configuration/providers/). Each connection's replay journal is capped at 32 MiB and counted as pinned state against [`appOwnedMemoryBudgetMb`](/reference/configuration/server/); admitting a journal demotes evictable caches first rather than failing, and the aggregate across live journals is capped at 128 MiB regardless of the configured budget.
 
-A timeout means **delivery is unknown**, not that the server rejected the input.
-Do not resend an accepted instruction or rerun a tool automatically. Inspect the
-actual task state before deciding how to resume. No account switch or paid API
-fallback is performed. Completed output already received on the wire is retained
-for local continuation history even when the terminal summary omits it. Conflicting
-item content or order causes an explicit failure rather than silent context loss.
+A timeout means **delivery is unknown**, not that the server rejected the input. Do not resend an accepted instruction or rerun a tool automatically. Inspect the actual task state before deciding how to resume. No account switch or paid API fallback is performed. Completed output already received on the wire is retained for local continuation history even when the terminal summary omits it. Conflicting item content or order causes an explicit failure rather than silent context loss.
 
-For a live comparison, use the same supported client version, model and account
-in isolated test conversations, once without the proxy and once with it enabled.
-Use a read-only task, steer while output is active, and compare acceptance and the
-successor's actual instruction adherence. Repeat while a synthetic tool result or
-approval is pending and after an explicit disconnect. Record only event types,
-relative times and redacted outcomes, not credentials or task bodies. Passing mock
-transport tests does not establish live client/backend support; no real-account
-smoke test is implied by these instructions.
+For a live comparison, use the same supported client version, model and account in isolated test conversations, once without the proxy and once with it enabled. Use a read-only task, steer while output is active, and compare acceptance and the successor's actual instruction adherence. Repeat while a synthetic tool result or approval is pending and after an explicit disconnect. Record only event types, relative times and redacted outcomes, not credentials or task bodies. Passing mock transport tests does not establish live client/backend support; no real-account smoke test is implied by these instructions.
 
 ## Experimental native function-result injection
 

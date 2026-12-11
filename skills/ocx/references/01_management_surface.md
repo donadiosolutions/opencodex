@@ -26,10 +26,10 @@ These answer in the CLI head and never reach the proxy, so they work with nothin
 | Chapter | Declared capabilities |
 |---|---|
 | [lifecycle](01_surface_lifecycle.md) | 14 |
-| [providers-models](01_surface_providers-models.md) | 54 |
+| [providers-models](01_surface_providers-models.md) | 59 |
 | [accounts](01_surface_accounts.md) | 45 |
-| [agents-routing](01_surface_agents-routing.md) | 72 |
-| [integrations](01_surface_integrations.md) | 41 |
+| [agents-routing](01_surface_agents-routing.md) | 73 |
+| [integrations](01_surface_integrations.md) | 45 |
 | [observe-system](01_surface_observe-system.md) | 100 |
 | [telemetry](01_surface_telemetry.md) | 6 |
 | [access-remote](01_surface_access-remote.md) | 55 |
@@ -392,6 +392,22 @@ Original invocation order. These headings preserve links to the previous single-
 
 [State-changing task](01_surface_access-remote.md#ocx-api-policy)
 
+### `ocx batch submit`
+
+[State-changing task](01_surface_providers-models.md#ocx-batch-submit)
+
+### `ocx batch list`
+
+[Read-oriented task](01_surface_providers-models.md#ocx-batch-list)
+
+### `ocx batch status`
+
+[Read-oriented task](01_surface_providers-models.md#ocx-batch-status)
+
+### `ocx batch results`
+
+[Read-oriented task](01_surface_providers-models.md#ocx-batch-results)
+
 ### `ocx provider add`
 
 [State-changing task](01_surface_providers-models.md#ocx-provider-add)
@@ -419,6 +435,10 @@ Original invocation order. These headings preserve links to the previous single-
 ### `ocx provider quota`
 
 [Read-oriented task](01_surface_providers-models.md#ocx-provider-quota)
+
+### `ocx provider daybreak-models`
+
+[Read-oriented task](01_surface_providers-models.md#ocx-provider-daybreak-models)
 
 ### `ocx provider presets`
 
@@ -868,6 +888,10 @@ Original invocation order. These headings preserve links to the previous single-
 
 [State-changing task](01_surface_agents-routing.md#ocx-v2-mode)
 
+### `ocx v2 model-mode`
+
+[State-changing task](01_surface_agents-routing.md#ocx-v2-model-mode)
+
 ### `ocx v2 keep-native-v1`
 
 [State-changing task](01_surface_agents-routing.md#ocx-v2-keep-native-v1)
@@ -1007,6 +1031,22 @@ Original invocation order. These headings preserve links to the previous single-
 ### `ocx claude config set`
 
 [State-changing task](01_surface_integrations.md#ocx-claude-config-set)
+
+### `ocx claude remote add`
+
+[State-changing task](01_surface_integrations.md#ocx-claude-remote-add)
+
+### `ocx claude remote remove`
+
+[State-changing task](01_surface_integrations.md#ocx-claude-remote-remove)
+
+### `ocx claude remote list`
+
+[Read-oriented task](01_surface_integrations.md#ocx-claude-remote-list)
+
+### `ocx claude remote status`
+
+[Read-oriented task](01_surface_integrations.md#ocx-claude-remote-status)
 
 ### `ocx claude desktop show`
 
@@ -1682,6 +1722,6 @@ Original invocation order. These headings preserve links to the previous single-
 
 ## Counts
 
-- declared capabilities: 407
-- of those, state-changing: 255
+- declared capabilities: 418
+- of those, state-changing: 259
 - head-resolved invocations: 2

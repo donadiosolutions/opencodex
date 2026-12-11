@@ -124,6 +124,11 @@ export function markLinkTurnMissing(logCtx: object): void {
   if (link) (logCtx as LinkRequestLogCarrier).link = { ...link, continuation: "miss", continuationReason: "missing" };
 }
 
+/** Includes combo children and relays whose optional activity logging is disabled. */
+export function isLinkTurnContext(logCtx: object): boolean {
+  return byLog.has(logCtx) || pacingByLog.has(logCtx);
+}
+
 /** Whether a link turn bound to this context reads its upstream only as its client drains; false for every other request. */
 export function linkTurnPacesReads(logCtx: object): boolean {
   return (byLog.get(logCtx) ?? pacingByLog.get(logCtx))?.pacedReads === true;

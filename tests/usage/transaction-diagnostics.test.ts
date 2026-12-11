@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { noteRequestSentValueGuard } from "../../src/server/request-log-terminal-status";
 import { captureUpstreamHeaders, captureUpstreamPayloadFacts } from "../../src/server/transaction-upstream-facts";
 import {
   MAX_DIAGNOSTIC_ERROR_BYTES,
@@ -71,6 +72,17 @@ test("WebSocket continuation diagnostics distinguish local restoration from wire
   expect(explicit.diagnostics?.upstreamReplayedItemCount).toBeUndefined();
   const raw = { ...ctx.diagnostics, continuationDecisionReason: "arbitrary provider detail" };
   expect(normalizeTransactionDiagnostics(raw)?.continuationDecisionReason).toBeUndefined();
+});
+
+test("provider model and effort metadata redact sent values before shortening display text", () => {
+  const ctx: RequestLogContext = { provider: "fixture", model: "fixture" };
+  const model = "opaque-model-" + "x".repeat(80);
+  noteRequestSentValueGuard(ctx, text => text === model || text === "high");
+  recordProtocolEvent(ctx, { type: "response.created", response: { model, reasoning: { effort: "high" } } });
+  for (const field of ["responseModel", "responseEffort"]) {
+    expect(ctx.diagnostics?.[field]).toBeUndefined();
+    expect(ctx.diagnostics?.fieldAvailability[field]?.status).toBe("redacted");
+  }
 });
 
 test("stream capture sanitizes new facts without rereading retained events", () => {
@@ -1199,6 +1211,21 @@ describe("bounded upstream facts", () => {
     captureUpstreamPayloadFacts(d, { error: { code: "arbitrary_private_token", type: "arbitrary_private_token" } });
     expect(d.upstreamErrorCode).toBeUndefined();
     expect(d.errorType).toBeUndefined();
+  });
+
+  test("drops sent credentials used as recognized labels or provider field names", () => {
+    const d = fresh();
+    const ctx = {};
+    const sent = new Set(["cyber_policy", "server_error", "model", "content_filter", "custom_key"]);
+    noteRequestSentValueGuard(ctx, text => sent.has(text));
+    captureUpstreamPayloadFacts(d, { error: { code: "cyber_policy", type: "server_error", param: "model",
+      custom_key: true, ordinary_field: 1 }, incomplete_details: { reason: "content_filter" } }, ctx);
+    for (const field of ["upstreamErrorCode", "errorType", "errorParam", "incompleteReason"]) {
+      expect(d[field]).toBeUndefined();
+      expect(d.fieldAvailability[field]?.status).toBe("redacted");
+    }
+    expect(d.unknownErrorFieldNames).toEqual(["ordinary_field"]);
+    expect(d.redactionApplied).toBe(true);
   });
 
   test("bounds unknown key inspection and never reads unknown values or getters", () => {

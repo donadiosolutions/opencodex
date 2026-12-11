@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { compareCatalogHealPaths } from "./catalog/heal-observation";
 
 import { getConfigDir, saveConfigPreservingClaudeCode, ultraFastTierEnabled, websocketsEnabled, withExpectedConfigGenerationSync } from "../config";
-import { resolveMultiAgentMode } from "../config/multi-agent-surface";
+import { resolveMultiAgentMode, resolveMultiAgentModeByModel } from "../config/multi-agent-surface";
 import { reconcileSuccessfulModelDiscoveries } from "../providers/new-model-policy";
 import { pendingModelSelectionProviders } from "../providers/initial-model-selection";
 import { COMBO_NAMESPACE } from "../combos";
@@ -372,6 +372,7 @@ function prepareCatalog(
       disabledNativeAccountSlugs: new Set([...disabledNative].filter(slug => suppressedBareNativeSlugs.has(slug))),
       multiAgentV2Enabled,
       keepNativeChatGptOnV1: config.keepNativeChatGptOnV1 === true,
+      multiAgentModeByModel: resolveMultiAgentModeByModel(config),
       openaiContextCap,
       accountNativeSlugs,
       accountNativeSlugsBySelector,
@@ -406,6 +407,7 @@ function prepareCatalog(
     multiAgentMode,
     multiAgentV2Enabled,
     keepNativeChatGptOnV1: config.keepNativeChatGptOnV1 === true,
+    multiAgentModeByModel: resolveMultiAgentModeByModel(config),
     exactComboSlugs,
     comboDescriptions: comboCatalogDescriptions(config),
     hasPhysicalComboProvider,
@@ -432,7 +434,7 @@ function prepareCatalog(
   finalizeAutoReviewModelOverride(mergedModels, catalogModels, config);
   applyAccountModelMetadata(mergedModels, modelEntitlements, accountTargets, bareEligibleAccountIds);
   applyNativeAccessPrograms(mergedModels, modelEntitlements, accountTargets);
-  applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds);
+  applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, ordered);
   advanceNativeInheritanceTemplate(catalog, mergedModels, shouldUpgradeToUpstreamEntry);
   // The second writer of this file. A dashboard model toggle, a combo edit, or a Codex account
   // login reaches `convergeCodexCatalog` and commits through `fixedCommit`, never through

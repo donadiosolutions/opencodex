@@ -1,5 +1,6 @@
 import { codexWsIncrementalHasRetainedState, codexWsIncrementalUploadEnabled, prepareIncrementalFrame } from "./codex-ws-incremental";
-import { assertSendAdmission } from "./send-admission";
+import { assertSendAdmission, assertTurnReplayAdmission } from "./send-admission";
+import type { PhysicalHeaderGuard } from "./fetch-helpers";
 import { OPENAI_API_RESPONSES_URL } from "./native-response-control";
 import { isInjectionRequest } from "./native-injection-protocol";
 import type { NativeResponseControl } from "./native-response-control";
@@ -159,6 +160,15 @@ export function shouldUseCodexWsUpstream(
   }
 }
 
+/** Revalidate the rewritten upgrade credentials both before opening a socket and before its frames. */
+function guardDialCredentials(beforeDispatch: PhysicalHeaderGuard | undefined, dialHeaders: HeadersInit): PhysicalHeaderGuard | undefined {
+  if (!beforeDispatch?.finalCredentials) return beforeDispatch;
+  const finalCredentials = beforeDispatch.finalCredentials;
+  const effective = new Headers(dialHeaders);
+  finalCredentials(effective);
+  return actual => { beforeDispatch(actual); finalCredentials(effective); };
+}
+
 /** Select the bounded WS lane or HTTP fallback, forwarding receipts at physical dispatch. */
 export async function codexWsUpstreamFetch(
   url: string,
@@ -166,7 +176,7 @@ export async function codexWsUpstreamFetch(
   sseFallback: typeof globalThis.fetch,
   runtime: BunRuntimeGateInput = currentBunRuntimeIdentity(),
   onQuota?: CodexWsQuotaObserver,
-  beforeDispatch?: (headers: Headers) => void,
+  beforeDispatch?: PhysicalHeaderGuard,
   onTransport?: (transport: "http" | "websocket") => void,
   observeTransport?: ProviderFetchOptions["observeTransport"],
   nativeControl?: NativeResponseControl,
@@ -237,6 +247,7 @@ export async function codexWsUpstreamFetch(
   // A local refusal is not a failed upgrade and must never enter the SSE fallback path.
   try {
     assertSendAdmission();
+    assertTurnReplayAdmission();
     beforeDispatch?.(new Headers(headers));
   } catch (error) {
     return Promise.reject(error);
@@ -248,6 +259,7 @@ export async function codexWsUpstreamFetch(
   const decision = (reason: CodexWsContinuationDecisionReason, skippedItems: number): void => {
     try { observeTransport?.({ kind: "continuation", reason, skippedItems }); } catch { /* diagnostics only */ }
   };
+  let frameGuard = beforeDispatch;
   try {
     // Injection keeps a private physical connection. Dormant steering may lease
     // a same-turn socket; a physical control send makes that exchange one-shot.
@@ -256,6 +268,7 @@ export async function codexWsUpstreamFetch(
     // reused for a different destination or with stale plugin headers.
     const dial = planCodexWsDial(wsUrl, headers, proxy);
     if (!dial || (explicitProxy && (dial.url !== wsUrl || dial.proxy !== explicitProxy))) return sseFallback(url, init);
+    try { frameGuard = guardDialCredentials(beforeDispatch, dial.headers); } catch (error) { return Promise.reject(error); }
     // The final dial headers, after plugin rewrites, are what the WebSocket upstream receives; the
     // per-turn headers planning drops from the upgrade still reach it inside the frame metadata.
     outboundCredentials().remember(headers);
@@ -287,15 +300,18 @@ export async function codexWsUpstreamFetch(
         // exchange follows pacing and the captured auth/admission guard; it cannot optimize again.
         retryFullInput = async () => {
           await beforeContinuation?.();
+          assertSendAdmission();
+          assertTurnReplayAdmission();
           if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
           beforeDispatch?.(new Headers(prepared.headers));
           const retryDial = planCodexWsDial(wsUrl, prepared.headers, proxy);
-          if (!retryDial) return sseFallback(url, init);
+          if (!retryDial || (explicitProxy && (retryDial.url !== wsUrl || retryDial.proxy !== explicitProxy))) return sseFallback(url, init);
+          const retryGuard = guardDialCredentials(beforeDispatch, retryDial.headers);
           outboundCredentials().remember(prepared.headers);
           outboundCredentials().remember(retryDial.headers);
           const fresh = new CodexWsSession(retryDial.url, retryDial.headers, false, undefined, retryDial.proxy);
           if (!fresh.reserve()) { fresh.dispose(); return sseFallback(url, init); }
-          return codexWsExchange({ session: fresh, url, init, prepared, sseFallback, onQuota, beforeDispatch,
+          return codexWsExchange({ session: fresh, url, init, prepared, sseFallback, onQuota, beforeDispatch: retryGuard,
             onTransport, observeTransport, nativeControl: control, beforeContinuation, onPhysicalDispatch: () => onPhysicalDispatch?.(frameText), onContinuationDispatch, preOutputRefusalHold,
             bunVersion: typeof runtime === "string" ? runtime : runtime.version,
             metadataContext: codexWsMetadataContext(init, prepared.model) });
@@ -314,7 +330,7 @@ export async function codexWsUpstreamFetch(
     return sseFallback(url, init);
   }
   return codexWsExchange({
-    session, url, init, prepared: outboundPrepared, incrementalPlan, sseFallback, onQuota, beforeDispatch,
+    session, url, init, prepared: outboundPrepared, incrementalPlan, sseFallback, onQuota, beforeDispatch: frameGuard,
     onTransport, observeTransport,
     nativeControl: control,
     beforeContinuation, onPhysicalDispatch, onContinuationDispatch,

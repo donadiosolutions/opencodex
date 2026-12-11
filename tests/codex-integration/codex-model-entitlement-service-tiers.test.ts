@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { MAIN_CODEX_ACCOUNT_ID } from "../../src/codex/main-account";
 import { COMBO_NAMESPACE } from "../../src/combos";
 import {
@@ -9,6 +9,9 @@ import {
 } from "../../src/codex/model-entitlements";
 import { applyNativeUltraFastTier } from "../../src/codex/catalog/access-programs";
 import type { RawEntry } from "../../src/codex/catalog/parsing";
+import { join } from "node:path";
+import { installIsolatedCodexHome, type IsolatedCodexHome } from "../helpers/isolated-codex-home";
+import { bindStoredCodexPoolRoutingForTests, registerCodexPoolRowForTests } from "../helpers/codex-pool-routing";
 import { repoPath } from "../helpers/repo-root";
 
 const ASTRA = "gpt-6-astra";
@@ -26,10 +29,10 @@ const PRIORITY_TIER = {
 
 function credential(accountId: string): CodexModelEntitlementCredentialSnapshot {
   return {
-    accountId,
+    accountId: accountId === MAIN_CODEX_ACCOUNT_ID ? accountId : registerCodexPoolRowForTests(accountId),
     accessToken: `test-token-${accountId}`,
     chatgptAccountId: `chatgpt-${accountId}`,
-    credentialIdentity: `test:${accountId}`,
+    credentialIdentity: accountId === MAIN_CODEX_ACCOUNT_ID ? `main:chatgpt-${accountId}` : `test:${accountId}`,
   };
 }
 
@@ -68,7 +71,15 @@ const selectors = new Map([
   ["pool", "pool-account"],
 ]);
 
-beforeEach(() => resetCodexModelEntitlementCacheForTests());
+let home: IsolatedCodexHome;
+beforeEach(() => {
+  resetCodexModelEntitlementCacheForTests();
+  bindStoredCodexPoolRoutingForTests();
+  home = installIsolatedCodexHome("ocx-roster-tiers-");
+  const main = credential(MAIN_CODEX_ACCOUNT_ID);
+  writeFileSync(join(home.path, "auth.json"), JSON.stringify({ tokens: { access_token: main.accessToken, account_id: main.chatgptAccountId } }));
+});
+afterEach(() => home.restore());
 
 describe("account-scoped native Ultrafast catalog metadata", () => {
   test("projects only confirmed account evidence and preserves existing Fast metadata", async () => {
@@ -144,7 +155,7 @@ describe("account-scoped native Ultrafast catalog metadata", () => {
         slug: "gpt-6-sol", supported_in_api: true, visibility: "list",
       }] })) as typeof fetch,
       clientVersion: TEST_CLIENT_VERSION,
-      now: 3_000,
+      now: 301_001,
     });
     const noLongerEntitled = rowsWithStaleUltra();
     applyNativeUltraFastTier(noLongerEntitled, absent, selectors, true);
@@ -204,9 +215,9 @@ describe("account-scoped native Ultrafast catalog metadata", () => {
     const convergence = readFileSync(repoPath("src", "codex", "convergence.ts"), "utf8");
     const retainedSync = readFileSync(repoPath("src", "codex", "catalog", "retained-sync.ts"), "utf8");
     const modelList = readFileSync(repoPath("src", "server", "codex-model-list.ts"), "utf8");
-    expect(convergence).toContain("applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
-    expect(retainedSync).toContain("applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
-    expect(modelList).toContain("applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
+    expect(convergence).toContain("applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, ordered)");
+    expect(retainedSync).toContain("applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, orderedGoModels)");
+    expect(modelList).toContain("applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, goOrdered)");
   });
 });
 

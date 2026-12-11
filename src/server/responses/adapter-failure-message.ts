@@ -19,7 +19,20 @@ import type { TranslatorBudget } from "../../lib/translator-budget";
 import type { OcxProviderConfig } from "../../types";
 import type { ResponsesRequestContext } from "./core-options";
 import { jsonContextOverflowResponse, streamingContextOverflowResponse } from "./context-overflow";
+import { carryReplayRefusal } from "../../lib/upstream-retry";
 import { rewriteUpstreamPolicyRefusal } from "./policy-refusal";
+import { isCanonicalOpenRouterTarget } from "../../providers/openrouter-routing";
+import { getRoutingCached } from "../../codex/model-cache";
+
+/** A free model's endpoint pool may disappear without the model itself disappearing. */
+export function openRouterFreeEndpointUnavailable(status: number, text: string, wire: string | undefined, route: { providerName: string; modelId: string; provider: { baseUrl: string; models?: string[]; retainModels?: string[]; selectedModels?: string[]; defaultModel?: string } }): boolean {
+  if (status !== 404 || wire !== "anthropic" || !route.modelId.endsWith(":free") || !isCanonicalOpenRouterTarget(route.provider.baseUrl)) return false;
+  const known = route.provider.defaultModel === route.modelId || [route.provider.models, route.provider.retainModels, route.provider.selectedModels].some(ids => ids?.includes(route.modelId))
+    || getRoutingCached(route.providerName, () => undefined)?.some(model => model.id === route.modelId && model.provider === route.providerName);
+  if (!known) return false;
+  const normalized = normalizeUpstreamErrorText(text, "");
+  return /^no endpoints found for\b/i.test(normalized.message ?? "");
+}
 
 /** The provider facts the Zen enrichment reads; a name or endpoint alone is not enough. */
 export interface AdapterFailureProviderFacts {
@@ -77,7 +90,7 @@ export function formatAdapterUpstreamFailure(input: AdapterFailureMessageInput):
 
 /** Project overflow and xAI policy refusals after the caller records the upstream error. */
 export function projectAdapterUpstreamRefusal(
-  status: number,
+  upstreamResponse: Response,
   errorText: string,
   { route, clientRequestedStream, translatorBudget }: {
     route: { provider: OcxProviderConfig };
@@ -86,11 +99,12 @@ export function projectAdapterUpstreamRefusal(
   },
   { options, logCtx }: Pick<ResponsesRequestContext, "options" | "logCtx">,
 ): Response | null {
+  const status = upstreamResponse.status;
   if (status === 413) {
     if (options.clientModelLabel) projectLocalModelRefusalLog(logCtx, options.clientModelLabel);
-    return clientRequestedStream
+    return carryReplayRefusal(upstreamResponse, clientRequestedStream
       ? streamingContextOverflowResponse(clientFacingModelText(options.clientModelLabel), translatorBudget)
-      : jsonContextOverflowResponse();
+      : jsonContextOverflowResponse());
   }
   return rewriteUpstreamPolicyRefusal({
     status, errorText, stream: clientRequestedStream,

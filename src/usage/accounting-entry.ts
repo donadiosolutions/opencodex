@@ -1,3 +1,4 @@
+import { clientNameField } from "./client";
 import type { PersistedUsageAttempt, PersistedUsageEntry } from "./log";
 import { isUnresolvedRequestedModel } from "./model-identity";
 
@@ -23,17 +24,18 @@ function projectAttempt(attempt: PersistedUsageAttempt): PersistedUsageAttempt {
 function projectTier(outcome: NonNullable<PersistedUsageEntry["tierOutcome"]>): NonNullable<PersistedUsageEntry["tierOutcome"]> {
   return {
     ...pick(outcome, ["canonical", "fastOutcome", "confirmation", "responseServiceTier", "responseTierAuthoritative"]),
-    ...(outcome.fastOutcome === "unknown" && outcome.wireKind === "service-tier"
-      ? pick(outcome, ["wireKind", "wireValue"]) : {}),
+    ...((outcome.fastOutcome === "unknown" && outcome.wireKind === "service-tier") || outcome.firstPartyOpenAiFlexModel || outcome.firstPartyAnthropicFast
+      ? pick(outcome, ["wireKind", "wireValue", "firstPartyOpenAiFlexModel", "firstPartyAnthropicFast"]) : {}),
   };
 }
 
 /** Recent accounting retains meter facts; diagnostics have a separate retention horizon. */
 export function projectUsageAccountingEntry(entry: PersistedUsageEntry): PersistedUsageEntry {
   const result: PersistedUsageEntry = {
-    ...pick(entry, ["requestId", "timestamp", "provider", "model", "surface", "client", "apiKeyId", "admissionKind",
+    ...pick(entry, ["requestId", "timestamp", "provider", "model", "surface", "inboundProtocol", "client", "apiKeyId", "admissionKind",
       "accountLogLabel", "resolvedModel", "status", "durationMs", "usageStatus", "totalTokens",
       "cacheProvenance", "responseServiceTier", "requestedServiceTier", "configuredServiceTier"]),
+    ...(entry.client === "unknown" ? clientNameField(entry.clientName) : {}),
     ...(entry.usage ? { usage: projectUsage(entry.usage) } : {}),
     ...(entry.attempts ? { attempts: entry.attempts.map(projectAttempt) } : {}),
     ...(entry.tierOutcome ? { tierOutcome: projectTier(entry.tierOutcome) } : {}),

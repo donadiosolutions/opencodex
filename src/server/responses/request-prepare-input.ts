@@ -9,6 +9,8 @@ import { previousResponseRestoredPrefixLength, markBodyNonPersistable, previousR
 import { formatErrorResponse } from "../../bridge";
 import type { OcxParsedRequest } from "../../types";
 import { buildToolBridgeMaps } from "./collaboration";
+import { acpResumeOwner } from "./replay-owner";
+import { bindTurnTerminationScope } from "../../responses/turn-termination";
 import { parseRequest } from "../../responses/parser";
 import { responsesHasFileImage, responsesHasInstructionImage } from "../../adapters/claude-cli/instruction-images";
 import { anthropicSessionKeyFromParts } from "../../oauth/anthropic-routing";
@@ -95,6 +97,7 @@ export function prepareResponsesInput(
     if (options.directRequest) parsed = options.directRequest.decode(parsed);
     parsed._nativeReasoningRetention = resolveNativeReasoningRetention(config);
     parsed._admissionPrincipalId = replayPrincipal;
+    parsed._acpResumeOwner = acpResumeOwner(replayPrincipal, inboundOwnThreadId, options.acpResumeConnection, config);
     // Capture before route rewrites or hosted sidecars can add tools; replayed catalogs are history.
     // Direct decoders already own current function names (including legacy Chat functions).
     // Project only those names; bridging the conversation would retain its reasoning twice.
@@ -209,4 +212,38 @@ export function prepareResponsesInput(
     return formatErrorResponse(400, "invalid_request_error", err instanceof Error ? err.message : String(err));
   }
   return { parsed, clientToolCatalogRestriction, commitSkillsSnapshot, toolBridgeMaps, turnMembership };
+}
+
+/** Reparse after task recovery while retaining the original turn's admission and replay ownership. */
+export function reparseRecoveredInput(body: unknown, parsed: OcxParsedRequest, conversationId: string | undefined): OcxParsedRequest {
+  const reparsed = parseRequest(body);
+  const kept: Array<keyof OcxParsedRequest> = [
+    "_plaintextV2Decision",
+    "_plaintextV2EverPrepared",
+    "_previousResponseInputExpanded",
+    "_providerContinuation",
+    "_providerContinuationCandidate",
+    "_providerContinuationOwner",
+    "_cursorConversationId",
+    "_clientThreadId",
+    "_codexOwnThreadId",
+    "_promptCacheKeyIsSharedCohort",
+    "_cursorClientThreadId",
+    "_reasoningReplayScope",
+    "_admissionPrincipalId",
+    "_acpResumeOwner",
+    "_nativeReasoningRetention",
+    "_cursorIsolateConversation",
+    "_stripReasoningEncryptedContent",
+    "_portableCompaction",
+    "_codexNewHistory",
+    "_proxyOwnedSystemPrompt",
+  ];
+  for (const key of kept) {
+    if (parsed[key] !== undefined) {
+      (reparsed as unknown as Record<string, unknown>)[key] = parsed[key];
+    }
+  }
+  bindTurnTerminationScope(reparsed, conversationId);
+  return reparsed;
 }

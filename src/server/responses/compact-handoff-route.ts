@@ -1,6 +1,18 @@
-import { contextPrincipalIdOf, type DataPlaneAdmission } from "../auth-cors";
+import type { DataPlaneAdmission } from "../auth-cors";
+import { contextPrincipalIdOf } from "../auth-cors";
 import { sessionLaneIdFromRequest } from "../request-log-conversation";
 
+/**
+ * Previous-model compact handoff table.
+ *
+ * The Codex client does not send its newly selected model on an automatic
+ * previous-model compact request. Keep the last route that demonstrably compacted
+ * this same thread so a quota-blocked previous model has one safe fallback target.
+ *
+ * Owned by `compact.ts`, which decides when a handoff is remembered, consulted or
+ * dropped. Split out because the map, its pruning policy and the key derivation are
+ * one subject and `compact.ts` sits at the file-size cap; behaviour is unchanged.
+ */
 const COMPACT_HANDOFF_ROUTE_TTL_MS = 24 * 60 * 60_000;
 const COMPACT_HANDOFF_ROUTE_MAX_ENTRIES = 2_048;
 const COMPACT_HANDOFF_MODEL_MAX_LENGTH = 512;
@@ -10,11 +22,6 @@ interface CompactHandoffRoute {
   lastUsedAt: number;
 }
 
-/**
- * The Codex client does not send its newly selected model on an automatic
- * previous-model compact request. Keep the last route that demonstrably compacted
- * this same thread so a quota-blocked previous model has one safe fallback target.
- */
 const compactHandoffRoutes = new Map<string, CompactHandoffRoute>();
 
 export function clearCompactHandoffRoutesForTests(): void {
