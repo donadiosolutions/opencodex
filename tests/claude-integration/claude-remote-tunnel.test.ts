@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,11 +28,13 @@ import {
   reapOrphanRemoteTunnels,
   remoteTunnelsPidFilePath,
   setClaudeRemoteTunnelSupervisor,
+  watchTunnelChildExit,
   type TunnelChildProcess,
 } from "../../src/claude/remote-tunnel";
 import { handleClaudeRemoteCommand } from "../../src/cli/claude-remote";
 import { loadConfig, saveConfig } from "../../src/config";
 import { flushConfigDirHardeningAndReaps } from "../../src/config/paths";
+import { ownerScope } from "../../src/lib/process-holder.mjs";
 import { handleManagementAPI } from "../../src/server/management-api";
 import type { OcxConfig } from "../../src/types";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
@@ -253,20 +255,28 @@ test("a failed restricted remote bind degrades to unavailable instead of throwin
 });
 
 test("tunnel supervisor tracks PIDs, reaps orphans safely, reconnects with bounded backoff, and tears down cleanly", async () => {
-  // Seed an orphan PID record and verify reapOrphanRemoteTunnels kills only verified tunnel PIDs.
+  // Mock process readers and signals so reconciliation never acts on a real process.
   mkdirSync(join(root, "claude-intercept"), { recursive: true });
-  writeFileSync(remoteTunnelsPidFilePath(root), JSON.stringify([
-    { host: "old-box", pid: 44444, remotePort: 10200, localProxyPort: 10200, startedAt: "2026-12-07T00:00:00Z" },
-    { host: "reused-pid", pid: 55555, remotePort: 10201, localProxyPort: 10200, startedAt: "2026-12-07T00:00:00Z" },
-  ]));
+  const old = { host: "old-box", pid: 44444, remotePort: 10200, localProxyPort: 10200, startedAt: "2026-12-07T00:00:00Z",
+    startIdentity: "recorded-creation", ownerScope: ownerScope() };
+  const argv = buildClaudeRemoteTunnelArgv(old);
+  const records = [
+    { ...old, argv },
+    { ...old, pid: 55555, argv },
+    { ...old, pid: 66666, argv },
+  ];
+  writeFileSync(remoteTunnelsPidFilePath(root), JSON.stringify(records));
   const killed: Array<{ pid: number; signal: NodeJS.Signals }> = [];
   const reaped = reapOrphanRemoteTunnels(root, {
-    isPidAlive: pid => pid === 44444 || pid === 55555,
-    isOurTunnelPid: pid => pid === 44444,
+    isPidAlive: () => true,
+    readStartIdentity: pid => pid === 55555 ? "different-creation" : old.startIdentity,
+    readArgv: pid => pid === 66666 ? buildClaudeRemoteTunnelArgv({ ...old, remotePort: 10201 }) : argv,
     kill: (pid, signal) => { killed.push({ pid, signal }); },
   });
   expect(reaped).toBe(1);
   expect(killed).toEqual([{ pid: 44444, signal: "SIGTERM" }]);
+  expect(readRemoteTunnelPids(root)).toEqual([records[0]!, records[2]!]);
+  reapOrphanRemoteTunnels(root, { isPidAlive: () => false });
   expect(readRemoteTunnelPids(root)).toEqual([]);
 
   // Now exercise live supervisor lifecycle with mock child processes.
@@ -317,6 +327,121 @@ test("tunnel supervisor tracks PIDs, reaps orphans safely, reconnects with bound
   await supervisor.stop();
   expect(spawned[1]!.signals).toContain("SIGTERM");
   expect(supervisor.hostStatus("gpu-box")?.state).toBe("stopped");
+  expect(readRemoteTunnelPids(root)).toEqual([]);
+});
+
+test("an unreadable orphan is retained and its replacement waits until the PID is gone", async () => {
+  mkdirSync(join(root, "claude-intercept"), { recursive: true });
+  const record = {
+    host: "old-box", pid: 44444, remotePort: 10200, localProxyPort: 10200, startedAt: "2026-12-07T00:00:00Z",
+    startIdentity: "recorded-creation", ownerScope: ownerScope(),
+  };
+  const saved = { ...record, argv: buildClaudeRemoteTunnelArgv(record) };
+  writeFileSync(remoteTunnelsPidFilePath(root), JSON.stringify([saved]));
+  let alive = true;
+  let launched = 0;
+  let launchedReplacement!: () => void;
+  const replacement = new Promise<void>(resolve => { launchedReplacement = resolve; });
+  const supervisor = createClaudeRemoteTunnelSupervisor({
+    configDir: root,
+    reapOrphansOnCreate: true,
+    orphanReapDeps: {
+      isPidAlive: () => alive,
+      readStartIdentity: () => record.startIdentity,
+      readArgv: () => undefined,
+      kill: () => { throw new Error("unverified tunnel must not be signalled"); },
+    },
+    baseBackoffMs: 15,
+    spawnImpl: () => {
+      launched++;
+      launchedReplacement();
+      let onExit: Parameters<TunnelChildProcess["onExit"]>[0] | undefined;
+      return {
+        pid: 9001,
+        kill() { onExit?.(0, null); return true; },
+        onExit(callback) { onExit = callback; },
+      };
+    },
+  });
+  try {
+    supervisor.syncHosts([{ host: record.host, remotePort: record.remotePort }], 10201);
+    expect(launched).toBe(0);
+    expect(readRemoteTunnelPids(root)).toEqual([saved]);
+    alive = false;
+    await replacement;
+    expect(readRemoteTunnelPids(root).map(entry => entry.pid)).toEqual([9001]);
+  } finally { await supervisor.stop(); }
+});
+
+test.each(["invalid JSON", "invalid row", "unreadable path"] as const)(
+  "preserves a tunnel receipt with %s and waits until it is readable",
+  async condition => {
+    const path = remoteTunnelsPidFilePath(root);
+    mkdirSync(join(root, "claude-intercept"), { recursive: true });
+    const bytes = condition === "invalid JSON" ? "[" : "[{\"pid\":1234}]";
+    if (condition === "unreadable path") mkdirSync(path);
+    else writeFileSync(path, bytes);
+    const expectPreserved = () => {
+      if (condition === "unreadable path") expect(statSync(path).isDirectory()).toBe(true);
+      else expect(readFileSync(path, "utf8")).toBe(bytes);
+    };
+    expect(reapOrphanRemoteTunnels(root)).toBe(0);
+    expectPreserved();
+    let launched = 0;
+    const supervisor = createClaudeRemoteTunnelSupervisor({
+      configDir: root, reapOrphansOnCreate: true, baseBackoffMs: 10, maxBackoffMs: 10,
+      spawnImpl: () => {
+        launched++;
+        let onExit: Parameters<TunnelChildProcess["onExit"]>[0] | undefined;
+        return {
+          pid: 9001,
+          kill() { onExit?.(0, null); return true; },
+          onExit(callback) { onExit = callback; },
+        };
+      },
+    });
+    try {
+      supervisor.syncHosts([{ host: "old-box", remotePort: 10200 }], 10201);
+      await Bun.sleep(25);
+      expect(launched).toBe(0);
+      expectPreserved();
+      if (condition === "unreadable path") rmdirSync(path);
+      writeFileSync(path, "[]");
+      await Bun.sleep(45);
+      expect(launched).toBe(1);
+      expect(readRemoteTunnelPids(root).map(record => record.pid)).toEqual([9001]);
+    } finally { await supervisor.stop(); }
+  },
+);
+
+test("failed child signals do not settle tunnel exit, and failed spawn settles once", () => {
+  const child = new ChildProcess();
+  child.pid = 9001;
+  const exits: Array<[number | null, NodeJS.Signals | null]> = [];
+  watchTunnelChildExit(child, (code, signal) => exits.push([code, signal]));
+  child.emit("error", new Error("signal refused"));
+  child.emit("error", new Error("second signal refused"));
+  expect(exits).toEqual([]);
+  child.emit("exit", null, "SIGTERM");
+  expect(exits).toEqual([[null, "SIGTERM"]]);
+
+  const missing = new ChildProcess();
+  watchTunnelChildExit(missing, (code, signal) => exits.push([code, signal]));
+  missing.emit("error", new Error("spawn failed"));
+  missing.emit("exit", 1, null);
+  expect(exits).toEqual([[null, "SIGTERM"], [1, null]]);
+});
+
+test.skipIf(process.platform !== "linux")("a prior-boot tunnel record is stale even when its PID answers", () => {
+  mkdirSync(join(root, "claude-intercept"), { recursive: true });
+  const old = {
+    host: "old-box", pid: 44444, remotePort: 10200, localProxyPort: 10200, startedAt: "2026-12-07T00:00:00Z",
+    startIdentity: "linux:00000000-0000-0000-0000-000000000000:1", ownerScope: ownerScope(),
+  };
+  writeFileSync(remoteTunnelsPidFilePath(root), JSON.stringify([{ ...old, argv: buildClaudeRemoteTunnelArgv(old) }]));
+  const signals: number[] = [];
+  expect(reapOrphanRemoteTunnels(root, { isPidAlive: () => true, kill: pid => { signals.push(pid); } })).toBe(0);
+  expect(signals).toEqual([]);
   expect(readRemoteTunnelPids(root)).toEqual([]);
 });
 

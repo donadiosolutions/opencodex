@@ -105,6 +105,17 @@ to standard error, leaves standard output empty, and exits 1.
 
 `ocx alias list [--json]` shows effective user and built-in aliases. Use `ocx alias set <provider>[/<native-model-id>] <alias>` and `ocx alias rm <provider>[/<native-model-id>]` to edit them. Native model ids may contain additional slashes because the selector splits only at the first slash. Enable shipped defaults with `ocx alias defaults on|off [--provider <name>]`. `ocx alias template set <provider> <template>`, `ocx alias template rm <provider>` and `ocx alias template show [<provider>]` manage a provider's opt-in alias template; see [Model alias templates](/guides/model-routing/#model-alias-templates).
 
+### `ocx claude remote`
+
+| Command | Effect |
+| --- | --- |
+| `ocx claude remote add <host> [--port <remotePort>] [--no-provision]` | Start a reverse SSH tunnel and provision remote Claude settings by default. |
+| `ocx claude remote list` | List configured hosts and tunnel status. |
+| `ocx claude remote status [<host>] [--probe]` | Inspect tunnel status and optionally check the remote forward, settings, and CA. |
+| `ocx claude remote remove <host> [--keep-remote-files]` | Remove the host and stop its tunnel. By default, attempt to remove the owned remote files and settings. |
+
+All four commands accept `--json`. See the [remote SSH host guide](/guides/claude-code/#claude-code-on-a-remote-ssh-host) for prerequisites, persistent changes, and cleanup.
+
 ### `ocx remote-workspace`
 
 `ocx remote-workspace pair <hub-url> --pairing-code-stdin --root <absolute-path>` enrolls the local
