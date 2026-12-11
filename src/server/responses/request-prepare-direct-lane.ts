@@ -1,11 +1,20 @@
-import { markProtocolEntry, protocolMarkFeatures } from "../../protocols/trace";
+import type { HandleResponsesOptions } from "./core-options";
 import type { PolicyRequestEvidence } from "../../routing/evaluator";
-import { evidenceFromBody } from "../../routing/request-evidence";
+import type { RequestLogContext } from "../request-log";
 import type { RouteResult } from "../../router";
 import type { OcxParsedRequest } from "../../types";
+import { markProtocolEntry, protocolMarkFeatures } from "../../protocols/trace";
 import { isAntigravityRoute } from "../antigravity-direct-eligibility";
-import type { RequestLogContext } from "../request-log";
-import type { HandleResponsesOptions } from "./core-options";
+import { evidenceFromBody } from "../../routing/request-evidence";
+
+/**
+ * The Antigravity direct lane's exit path.
+ *
+ * `prepareResponsesRequest` decides when to leave the lane; these helpers perform the two
+ * halves of that decision — restoring the bridge conversation onto the body and keeping the
+ * protocol trace honest. Split out because `request-prepare.ts` sits at the file-size cap and
+ * these three functions share one subject; behaviour is unchanged.
+ */
 
 /** Policy-routing evidence. The direct lane's settings-only body has no conversation to scan. */
 export function routeEvidence(options: Pick<HandleResponsesOptions, "directRequest">, parsed: OcxParsedRequest): PolicyRequestEvidence {

@@ -1,4 +1,5 @@
-import { USAGE_APPS, type UsageApp } from "./app-breakdown";
+import { USAGE_APPS, USAGE_LEGACY_WIRES, usageAppFromKey, usageAppKey } from "./app-breakdown";
+import { normalizeUsageClientName } from "./client";
 import type { UsageSummaryTotals, UsageSurface } from "./summary";
 import type { UsageSourceFilter } from "./source-filter";
 import type { UsageTimeWindow } from "./time-range";
@@ -74,7 +75,7 @@ export interface UsagePartition {
   surface: UsagePartitionSurface;
   oldestTimestamp: number | null;
   totals: UsageSummaryTotals;
-  apps: Map<UsageApp, UsageSummaryTotals>;
+  apps: Map<string, UsageSummaryTotals>;
   models: Map<string, UsageModelAccumulator>;
   providers?: Map<string, UsageModelAccumulator>;
   accounts: Map<string, UsageAccountAccumulator>;
@@ -108,7 +109,7 @@ export interface UsageSummarySnapshot {
 }
 export interface UsagePartitionSnapshot extends Omit<UsagePartition, "apps" | "models" | "providers" | "accounts" | "modelOverlaps"> {
   /** Absent in older v1 rollups, whose app attribution was not retained. */
-  apps?: [UsageApp, UsageSummaryTotals][];
+  apps?: [string, UsageSummaryTotals][];
   models: [string, Omit<UsageModelAccumulator, "requestFacts">][];
   providers: [string, Omit<UsageModelAccumulator, "requestFacts">][];
   accounts: [string, Omit<UsageAccountAccumulator, "requestIds">][];
@@ -171,6 +172,13 @@ const overlap = (value: unknown) => object(value, {
   count: integer,
   models: value => pairs(value, facts => integer(facts) && facts > 0 && facts < 64),
 });
+function validAppKey(key: string): boolean {
+  const identity = usageAppFromKey(key);
+  if (!USAGE_APPS.includes(identity.client) || usageAppKey(identity) !== key) return false;
+  if (identity.name) return identity.client === "unknown" && normalizeUsageClientName(identity.name) === identity.name;
+  if (identity.legacyWire) return identity.client === "unclassified" && USAGE_LEGACY_WIRES.includes(identity.legacyWire);
+  return true;
+}
 const partition = (value: unknown) => object(value, {
   comboOverlap: value => typeof value === "boolean",
   date: value => text(value) && /^\d{4}-\d{2}-\d{2}$/.test(value), dayStart: number,
@@ -181,7 +189,7 @@ const partition = (value: unknown) => object(value, {
 }, {
   legacyUnclassifiedRequests: integer,
   apps: value => pairs(value, totals => object(totals, totalsRequired, totalsOptional))
-    && (value as [string, unknown][]).every(([client]) => USAGE_APPS.includes(client as UsageApp)),
+    && (value as [string, unknown][]).every(([key]) => validAppKey(key)),
 });
 const filterValue = (value: unknown) => value === null || (text(value) && value.trim() === value && value.length > 0);
 const lowerFilterValue = (value: unknown) => filterValue(value) && (value === null || (value as string).toLowerCase() === value);

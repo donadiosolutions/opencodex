@@ -1,3 +1,4 @@
+import { parseHardLockOverrides, parseHardLockWindows } from "../main-hard-lock-parse";
 import { readUsageResponseJson, usageSummary30dResourceKey } from "../usage-summary-resource";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createBoundedFetch } from "../bounded-fetch";
@@ -28,6 +29,10 @@ import {
  */
 
 export interface MainAccountHardLockStatus {
+  configIssues?: string[];
+  windows?: { kind: "short" | "long"; period: "short" | "weekly" | "monthly"; state: "ready" | "blocked" | "unknown" | "reset-passed" | "unlocked"; percent?: number; threshold: number; resetAt?: number; unlockedBy?: "override" | "use-remaining" | "credits" }[];
+  overrides?: { window: "short" | "long"; resetAt?: number; expiresAt: number; suspended?: true }[];
+  recheck?: true;
   thresholds?: { short: number; long: number };
   window?: "short" | "long";
   externalUsage?: { window: "short" | "long"; fromPercent: number; toPercent: number; observedAt: number };
@@ -38,7 +43,7 @@ export interface MainAccountHardLockStatus {
 }
 
 /** The server defaults, used whenever the management payload does not carry a usable pair. */
-export const DEFAULT_MAIN_HARD_LOCK_THRESHOLDS = { short: 90, long: 98 } as const;
+export const DEFAULT_MAIN_HARD_LOCK_THRESHOLDS = { short: 98, long: 98 } as const;
 
 /**
  * The thresholds as UI copy may show them. The management API is trusted for shape but not
@@ -445,6 +450,7 @@ export function useCodexAccountPool(apiBase: string, enabled = true, targetKey?:
               return {
                 ...account,
                 entitlements: normalizeCodexAccountEntitlements(account.entitlements),
+                ...(account.mainAccountHardLock ? { mainAccountHardLock: { ...account.mainAccountHardLock, windows: parseHardLockWindows(account.mainAccountHardLock.windows), overrides: parseHardLockOverrides(account.mainAccountHardLock.overrides) } } : {}),
                 ...(logLabel ? { logLabel } : {}),
                 priority: normalizeAccountPriority(account.priority),
                 autoSwitchThresholdOverride: normalizeAccountAutoSwitchThreshold(

@@ -109,7 +109,7 @@ function openStore(): Store {
   for (const suffix of ["", "-wal", "-shm"]) {
     try { chmodSync(path + suffix, 0o600); } catch { /* Windows ACL owns permissions. */ }
   }
-  const saved = db.query("SELECT value FROM accounting_meta WHERE key='checkpoint-v2'").get() as { value: string } | null;
+  const saved = db.query("SELECT value FROM accounting_meta WHERE key='checkpoint-v3'").get() as { value: string } | null;
   let checkpoint: Checkpoint | null = null;
   try {
     if (saved) {
@@ -152,7 +152,7 @@ async function refreshStore(): Promise<Store> {
       onEntry(entry) { insertEntry.run(++sequence, entry.timestamp, JSON.stringify(projectUsageAccountingEntry(entry))); },
     });
     const checkpoint = { ...scan, oversizedRows: scan.oversizedRows + (append ? previous.oversizedRows : 0) };
-    db.query("INSERT OR REPLACE INTO accounting_meta VALUES('checkpoint-v2',?)").run(JSON.stringify(checkpoint));
+    db.query("INSERT OR REPLACE INTO accounting_meta VALUES('checkpoint-v3',?)").run(JSON.stringify(checkpoint));
     db.exec("COMMIT");
     if (!append) {
       try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); } catch { /* A reader can defer WAL reclamation. */ }

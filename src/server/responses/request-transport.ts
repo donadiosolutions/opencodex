@@ -32,6 +32,7 @@ import {
   getAccountSet,
 } from "../../oauth/store";
 import { refreshKiroAccountModelsDetached } from "../../providers/kiro-model-catalog";
+import { bindCodexDaybreakWire } from "./codex-daybreak-wire";
 import type { ProviderAdapter, AdapterRequest } from "../../adapters/base";
 import { copyVertexRequestAuthority, hasVertexRequestAuthority, vertexRequestAuthorityIsCurrent } from "../../lib/gcp-adc";
 import { registerProviderResponseProvenance, releaseProviderRequestSlot, waitForProviderRequestSlot, type ProviderRequestSlot } from "../../providers/request-pacing";
@@ -80,6 +81,8 @@ import { bindResponsesHostedAdvisorSpendTarget, bindResponsesSpendTarget, respon
 import { isXaiResponsesDestination, resolveProviderTransport } from "../../providers/xai-transport";
 import { captureRouteStaticPolicy } from "../../router";
 import { CopilotAutoHttpError, resolveCopilotAuto } from "../../providers/github-copilot-auto";
+import { assertModelNotDenied, ModelDeniedError, modelDeniedResponse, projectModelDeniedLog } from "../../lib/denied-models";
+import { clientFacingModelText } from "../../lib/error-destination";
 import { HostedAdvisorSpendRefusal, PolicyCandidateUnavailableError, MandatoryToolChoiceUnavailableError, mandatoryToolChoiceUnavailableResponse, policyCandidateRefusalResponse } from "./policy-request-scope";
 import { chatCanPreserveMandatoryToolChoice } from "./combo-required-tool-contract";
 import {
@@ -172,6 +175,7 @@ export async function prepareResponsesTransport(
     | "parsed"
     | "inboundWire"
     | "selectedForwardHeaders"
+    | "substituteMainCredential"
     | "translatorBudget"
     | "completedToolBlocks"
     | "inboundSelector"
@@ -421,6 +425,7 @@ export async function prepareResponsesTransport(
   const copilotRequestedModel = route.modelId;
   /** Project only bounded Copilot refusal metadata; upstream bodies and session tokens never reach the client. */
   const copilotRefusalResponse = (error: unknown): Response | undefined => {
+    if (error instanceof ModelDeniedError) return modelDeniedResponse(projectModelDeniedLog(error, logCtx));
     if (error instanceof AdmissionModelDeniedError) return admissionModelDeniedResponse(projectAdmissionModelDeniedLog(error, logCtx));
     if (error instanceof PolicyCandidateUnavailableError) {
       if (options.comboAttempt || options.policyRequestScope?.eligibility) return policyCandidateRefusalResponse(error);
@@ -493,6 +498,7 @@ export async function prepareResponsesTransport(
       requestState.inboundSelector,
       { providerName: route.providerName, modelId: selected.modelId },
     );
+    assertModelNotDenied(config.deniedModels, clientFacingModelText(requestState.inboundSelector), { providerName: route.providerName, modelId: selected.modelId });
     const staticPolicy = captureRouteStaticPolicy(route.providerName, selected.modelId, selected.provider,
       route.staticPolicy.effectiveAlias, inboundWire);
     const autoAdapter = selected.auto ? selected.provider.adapter : undefined;
@@ -755,6 +761,7 @@ export async function prepareResponsesTransport(
   const resolveSelectionAdapter = (provider: OcxProviderConfig, retention = config.cacheRetention): ProviderAdapter => {
     if (copilotAutoAdapter) provider = { ...provider, adapter: copilotAutoAdapter };
     const resolved = resolveAdapter(provider, retention, route.providerName);
+    bindCodexDaybreakWire(resolved, provider, route.modelId, admissionState.authCtx, requestState.substituteMainCredential, logCtx);
     // Capture this physical adapter's destination. A retry/rebind gets a fresh decision, and
     // each build projects a copy so unselected fallbacks retain the original tool catalog.
     const discovery = options.anthropicToolLoadingSource;
