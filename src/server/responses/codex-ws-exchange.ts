@@ -2,7 +2,7 @@ import {
   replayRefusalVerdict, projectReplayRefusal, REPLAY_REFUSAL_NO_RETRY_HEADER,
   REPLAY_REFUSAL_NO_RETRY_VALUE, retainReplayRefusal, UPSTREAM_RESPONSE_REFUSED_CODE,
 } from "../../lib/upstream-retry";
-import { sealTurnReplay } from "../../lib/turn-replay-gate";
+import { runInTurnReplayScope, sealTurnReplay } from "../../lib/turn-replay-gate";
 import { recordUpstreamReplayVerdict } from "../../lib/turn-replay-receipt";
 import { completeIncrementalFrame, recordIncrementalDispatch, type IncrementalPlan } from "./codex-ws-incremental";
 import { NativeSteeringError } from "./native-steering";
@@ -942,7 +942,19 @@ export function codexWsExchange(options: ExchangeOptions): Promise<Response> {
             if (canRetryFullInput && options.retryFullInput && record(normalized.payload.error) && relayedEvents === 0
               && normalized.payload.response === undefined && normalized.payload.response_id === undefined && normalized.payload.stream_id === undefined) {
               try { options.onContinuationDecision?.(normalized.payload.error.code === "previous_response_not_found" ? "upstream-state-missing" : "unsupported-shape", 0); } catch { /* diagnostics only */ }
-              resolve(options.retryFullInput());
+              const retryFullInput = options.retryFullInput;
+              const resend = () => admission.run(() => runInTurnReplayScope(admission.turn, retryFullInput));
+              const recover = options.recoverPhysicalSend;
+              resolve((async () => {
+                if (!recover) return resend();
+                let replacement: Response | undefined;
+                if (await recover(async () => { replacement = await resend(); }) && replacement) {
+                  return replacement;
+                }
+                observe({ kind: "response", transport: "websocket", response: rejection });
+                markCodexWsPreludeProjection(rejection);
+                return rejection;
+              })());
               return;
             }
             observe({ kind: "response", transport: "websocket", response: rejection });

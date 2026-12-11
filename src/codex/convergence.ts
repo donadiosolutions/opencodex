@@ -434,7 +434,7 @@ function prepareCatalog(
   finalizeAutoReviewModelOverride(mergedModels, catalogModels, config);
   applyAccountModelMetadata(mergedModels, modelEntitlements, accountTargets, bareEligibleAccountIds);
   applyNativeAccessPrograms(mergedModels, modelEntitlements, accountTargets);
-  applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds);
+  applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, ordered);
   advanceNativeInheritanceTemplate(catalog, mergedModels, shouldUpgradeToUpstreamEntry);
   // The second writer of this file. A dashboard model toggle, a combo edit, or a Codex account
   // login reaches `convergeCodexCatalog` and commits through `fixedCommit`, never through

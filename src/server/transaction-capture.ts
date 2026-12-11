@@ -13,7 +13,7 @@ import { httpStatusFromTerminalError } from "../lib/errors";
 import { version as proxyVersion } from "../../package.json";
 import { observeDecodedRequestBody } from "./request-decompress";
 import type { RequestPacingObserver } from "../providers/request-pacing";
-import { captureUpstreamHeaders, captureUpstreamPayloadFacts, observeUpstreamIdentifier } from "./transaction-upstream-facts";
+import { captureUpstreamHeaders, captureUpstreamPayloadFacts, observeUpstreamIdentifier, upstreamDiagnosticTextAllowed } from "./transaction-upstream-facts";
 import { summarizeRequestShape } from "./request-shape";
 import { isLinkTurnContext } from "./link-turn";
 import { captureClientHeaders, captureClientMetadata } from "./transaction-client-capture";
@@ -562,8 +562,14 @@ export function recordProtocolEvent(ctx: RequestLogContext, payload: unknown, by
       if (Number.isSafeInteger(p.sequence_number) && p.sequence_number >= 0) d.lastEventSequence = p.sequence_number;
     }
     if (!synthetic && type === "response.created") d.upstreamRequestAccepted = true;
-    if (response.model) applyDiagnosticObservation(d, { responseModel: response.model });
-    if (response.reasoning?.effort) applyDiagnosticObservation(d, { responseEffort: response.reasoning.effort });
+    for (const [field, raw] of [["responseModel", response.model], ["responseEffort", response.reasoning?.effort]] as const) {
+      if (!raw) continue;
+      if (typeof raw === "string" && (raw.length > 2048 || !upstreamDiagnosticTextAllowed(raw, ctx))) {
+        delete d[field];
+        d.fieldAvailability[field] = { status: "redacted", source: "upstream" };
+        d.redactionApplied = true;
+      } else applyDiagnosticObservation(d, { [field]: raw });
+    }
     if (!synthetic) {
       captureUpstreamPayloadFacts(d, payload, ctx);
       if (response.usage && d.usageSource === "upstream") {

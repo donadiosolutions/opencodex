@@ -215,9 +215,9 @@ describe("account-scoped native Ultrafast catalog metadata", () => {
     const convergence = readFileSync(repoPath("src", "codex", "convergence.ts"), "utf8");
     const retainedSync = readFileSync(repoPath("src", "codex", "catalog", "retained-sync.ts"), "utf8");
     const modelList = readFileSync(repoPath("src", "server", "codex-model-list.ts"), "utf8");
-    expect(convergence).toContain("applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
-    expect(retainedSync).toContain("applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
-    expect(modelList).toContain("applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds)");
+    expect(convergence).toContain("applyNativeUltraFastTier(mergedModels, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, ordered)");
+    expect(retainedSync).toContain("applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, orderedGoModels)");
+    expect(modelList).toContain("applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, goOrdered)");
   });
 });
 

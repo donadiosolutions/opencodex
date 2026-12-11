@@ -56,7 +56,7 @@ export function buildCodexModelList({
     applyNativeRosterCapabilities(entries, modelEntitlements, accountTargets, limits);
     applyAccountModelMetadata(entries, modelEntitlements, accountTargets, bareEligibleAccountIds);
     applyNativeAccessPrograms(entries, modelEntitlements, accountTargets);
-    applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds);
+    applyNativeUltraFastTier(entries, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, goOrdered);
   }
   return { models: omitDisabledNativeCatalogEntries(applyNativeVisibility(entries, disabledModels, accountSelectors.length > 0, new Set(accountNativeSlugs)), config) };
 }

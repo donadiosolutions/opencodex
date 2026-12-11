@@ -584,7 +584,10 @@ export function providerFetch(
       // request over HTTP, and dropping the provider's `upstreamHttpVersion`
       // there would silently negotiate a transport the operator ruled out.
       let notified = false;
-      const recoverPhysicalSend = codexWsIncrementalUploadEnabled() && isCanonicalCodexResponsesUrl(input) && options.codexWsCaller
+      const configuredIncremental = codexWsIncrementalUploadEnabled();
+      const legacyIncremental = process.env.OCX_CODEX_WS_INCREMENTAL_INPUT === "1";
+      const recoveryEligible = configuredIncremental ? options.codexWsCaller !== undefined : legacyIncremental;
+      const recoverPhysicalSend = recoveryEligible && isCanonicalCodexResponsesUrl(input)
         ? options.captureCodexWsRecovery?.() : undefined;
       let recoveryDispatch: ((body: BodyInit | null | undefined) => void) | undefined;
       const notifyOnce = (body: BodyInit | null | undefined): void => {
@@ -608,7 +611,7 @@ export function providerFetch(
             ? { ...event, target: diagnosticTarget(url, wsInit ?? init) } : event) : undefined,
         options.nativeControl,
         async () => { (await waitForPacing(init.signal ?? undefined))?.release(); },
-        process.env.OCX_CODEX_WS_INCREMENTAL_INPUT === "1", notifyOnce, options.preOutputRefusalHold, options.onContinuationDispatch, explicitWsProxy, options.codexWsCaller,
+        legacyIncremental, notifyOnce, options.preOutputRefusalHold, options.onContinuationDispatch, explicitWsProxy, options.codexWsCaller,
         async (send, estimatedInputTokens) => recoverPhysicalSend ? recoverPhysicalSend(async dispatch => {
           // The recovery frame is a fresh physical start: its own permit (#8149 send ceiling)
           // is claimed first, then the replay guard records the full frame that left (#8453).

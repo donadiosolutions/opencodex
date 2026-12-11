@@ -300,6 +300,8 @@ export async function codexWsUpstreamFetch(
         // exchange follows pacing and the captured auth/admission guard; it cannot optimize again.
         retryFullInput = async () => {
           await beforeContinuation?.();
+          assertSendAdmission();
+          assertTurnReplayAdmission();
           if (signal?.aborted) throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
           beforeDispatch?.(new Headers(prepared.headers));
           const retryDial = planCodexWsDial(wsUrl, prepared.headers, proxy);

@@ -11,7 +11,7 @@ import {
 } from "./metadata";
 import { OPENAI_API_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from "../../providers/openai-tiers";
 import type { CodexUltrafastTier } from "./ultrafast-tier";
-import type { RawEntry } from "./parsing";
+import { catalogModelSlug, type CatalogModel, type RawEntry } from "./parsing";
 
 function applyBuiltInCapabilities(
   entry: RawEntry, slug: string, roster: NativeRosterCapabilities | undefined, limits: NativeContextLimits,
@@ -176,7 +176,10 @@ export function applyNativeUltraFastTier(
   accountTargets: ReadonlyMap<string, string>,
   enabled: boolean,
   bareEligibleAccountIds?: ReadonlySet<string>,
+  routedModels: readonly CatalogModel[] = [],
 ): void {
+  const comboTierSlugs = new Set(routedModels.filter(model => model.provider === COMBO_NAMESPACE
+    && model.supportsUltraFastTier === true).map(catalogModelSlug));
   for (const entry of entries) {
     const apiKeyNativeSlug = typeof entry.slug === "string"
       && entry.slug.startsWith(`${OPENAI_API_PROVIDER_ID}/`)
@@ -186,6 +189,7 @@ export function applyNativeUltraFastTier(
     const nativeAlias = isNativeAliasCatalogEntry(entry);
     const combo = entry.owned_by === COMBO_NAMESPACE;
     const native = accountTierForNativeEntry(entry, accountTargets);
+    if ((nativeAlias || combo) && typeof entry.slug === "string" && comboTierSlugs.has(entry.slug)) continue;
     if (apiKeyNative || nativeAlias || combo) {
       removeUltrafastTier(entry);
       continue;

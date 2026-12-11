@@ -42,9 +42,13 @@ function numeric(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 }
 
+export function upstreamDiagnosticTextAllowed(text: string, ctx?: object): boolean {
+  return diagnosticValueAllowed(text) && !(ctx && repeatsRequestSentValue(ctx, text));
+}
+
 export function observeUpstreamIdentifier(raw: unknown, ctx?: object): ReturnType<typeof observeDiagnosticIdentifier> {
   const result = observeDiagnosticIdentifier(raw);
-  if (result.value && (!diagnosticValueAllowed(result.value) || (ctx && repeatsRequestSentValue(ctx, result.value)))) {
+  if (result.value && !upstreamDiagnosticTextAllowed(result.value, ctx)) {
     return { state: "redacted" };
   }
   return result;
@@ -60,8 +64,8 @@ function identifier(d: TransactionDiagnosticsV1, field: string, raw: unknown, ct
   if (result.state === "truncated") d.captureTruncated = true;
 }
 
-function label(d: TransactionDiagnosticsV1, field: string, raw: unknown, allowed: Set<string>): void {
-  if (typeof raw === "string" && allowed.has(raw)) set(d, field, raw);
+function label(d: TransactionDiagnosticsV1, field: string, raw: unknown, allowed: Set<string>, ctx?: object): void {
+  if (typeof raw === "string" && allowed.has(raw) && observeUpstreamIdentifier(raw, ctx).value === raw) set(d, field, raw);
   else if (raw !== undefined && raw !== null) {
     delete d[field];
     d.fieldAvailability[field] = { status: "redacted", source: "upstream" };
@@ -115,9 +119,9 @@ export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload
   if (error) {
     set(d, "errorOrigin", "upstream");
     set(d, "errorEnvelopeSchema", nested ? "response.error" : "error");
-    label(d, "upstreamErrorCode", own(error, "code"), ERROR_LABELS);
-    label(d, "errorType", own(error, "type"), ERROR_LABELS);
-    label(d, "errorParam", own(error, "param"), ERROR_PARAMS);
+    label(d, "upstreamErrorCode", own(error, "code"), ERROR_LABELS, ctx);
+    label(d, "errorType", own(error, "type"), ERROR_LABELS, ctx);
+    label(d, "errorParam", own(error, "param"), ERROR_PARAMS, ctx);
     const message = own(error, "message");
     if (typeof message === "string") {
       // Measure only the bounded prefix; content itself never enters diagnostics.
@@ -146,13 +150,13 @@ export function captureUpstreamPayloadFacts(d: TransactionDiagnosticsV1, payload
       }
       if (!Object.hasOwn(error, key) || ERROR_KEYS.has(key)) continue;
       if (key.length <= 64 && /^[a-z][a-z0-9_]*$/.test(key)
-        && observeDiagnosticIdentifier(key).state === "observed") names.push(key);
+        && observeUpstreamIdentifier(key, ctx).state === "observed") names.push(key);
       else d.redactionApplied = true;
     }
     d.unknownErrorFieldNames = names;
   }
   label(d, "incompleteReason", own(object(own(response, "incomplete_details")), "reason"),
-    INCOMPLETE_REASONS);
+    INCOMPLETE_REASONS, ctx);
 
   const usageValue = own(response, "usage") ?? own(object(own(p, "message")), "usage");
   const usage = object(usageValue);

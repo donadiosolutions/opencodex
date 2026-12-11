@@ -571,7 +571,7 @@ function writeRetainedCatalogSync({
     bareEligibleAccountIds,
   );
   applyNativeAccessPrograms(catalog.models, modelEntitlements, accountTargets);
-  applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds);
+  applyNativeUltraFastTier(catalog.models, modelEntitlements, accountTargets, config.ultraFastTier === true, bareEligibleAccountIds, orderedGoModels);
   advanceNativeInheritanceTemplate(catalog, catalog.models, shouldUpgradeToUpstreamEntry);
   // Last mutation before serialization; see `enforceCatalogSlugUniqueness` for why the ordering
   // against the effort clamp is load-bearing rather than cosmetic.
