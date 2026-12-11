@@ -774,12 +774,12 @@ export function shouldUpgradeToUpstreamEntry(entry: RawEntry): boolean {
     && entry.display_name !== UPSTREAM_NATIVE_ENTRIES.get(entry.slug)?.display_name;
 }
 
-// Before a model had its own pinned row (GPT-6.2 until #8893), a providers.openai.models entry for
+// Before a model had its own pinned row, a providers.openai.models entry for
 // it borrowed an older Sol row. Promote that fallback to the model's own pin only while every
 // field still holds what the earlier build wrote, so any user edit keeps the row: borrowed fields
 // must equal the template, and build-derived fields must hold the exact values those builds wrote
 // (checked against rows generated at c320932c19^, the commit before GPT-6.2 was pinned).
-const HISTORICAL_CONFIGURED_TEMPLATES = [NATIVE_GPT61_SOL_MODEL, NATIVE_GPT6_SOL_MODEL] as const;
+const HISTORICAL_CONFIGURED_TEMPLATES = [NATIVE_GPT62_SOL_MODEL, NATIVE_GPT61_SOL_MODEL, NATIVE_GPT6_SOL_MODEL] as const;
 const HISTORICAL_CONFIGURED_DESCRIPTION = /^OpenAI native model added through providers\.openai\.models; uses GPT-[0-9.]+-Sol capabilities\.$/;
 const IDENTITY_FALLBACK_FIELDS: ReadonlySet<string> = new Set(["slug", "display_name", "description"]);
 // A Map, so a persisted key such as `constructor` never resolves to an inherited property.
@@ -787,6 +787,7 @@ const HISTORICAL_DERIVED_FALLBACK_VALUES: ReadonlyMap<string, ReadonlyArray<unkn
   ["shell_type", ["unified_exec"]],
   ["effective_context_window_percent", [95]],
   ["opencodex_native_source_priority", [1]],
+  ["context_window", [NATIVE_GPT6_CONTEXT.contextWindow]],
   // 90% of the 272,000-token window configured natives received.
   ["auto_compact_token_limit", [244_800]],
   // Written only when WebSockets were enabled, and then as the template's own value.
