@@ -64,7 +64,7 @@ export const NATIVE_GPT61_TERRA_MODEL = "gpt-6.1-terra";
 /** Self-described flagships pinned from openai/codex #62106. */
 export const NATIVE_GPT62_SOL_MODEL = "gpt-6.2-sol";
 export const NATIVE_GPT62_ASTRA_MODEL = "gpt-6.2-astra";
-/** Fork backport from openai/codex #67276, pending a stable OpenCodex release. */
+/** Self-described flagship pinned from openai/codex #67276 (rust-v0.177.3). */
 export const NATIVE_GPT63_ASTRA_MODEL = "gpt-6.3-astra";
 
 /**

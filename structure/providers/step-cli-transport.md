@@ -52,6 +52,11 @@ also stops new query starts, busy retries and input that has yet to be sent. An 
 turn closes its session even when interruption fails. The pool retains a failed cleanup receipt
 and the client receives only the original terminal error.
 
+`withConversationLock` in `src/adapters/step-cli/conversation.ts` keeps one shared lock per active handle.
+It counts running and queued turns against `MAX_QUEUED_TURNS + 1` and refuses arrivals past the cap
+with `ConversationQueueFullError`. A refusal leaves active and queued turns untouched. Each turn
+releases capacity on completion or failure, and the last one deletes the lock.
+
 Child response errors are classified at the transport boundary. The adapter emits locally defined
 error codes and messages for login failures, subscription limits, busy queries, timeouts and
 permission denials.
@@ -202,4 +207,6 @@ Caller/query/catalog isolation is covered by `tests/adapters/step-cli-ownership.
 `tests/adapters/step-cli-query-race.test.ts`; shutdown races and a real dispatcher/descendant fixture
 are covered by `tests/adapters/step-cli-process-lifecycle.test.ts`. Cleanup failure, bounded recovery,
 handle quarantine, already-started shutdown drains, the async receipt deadline and the concurrency cap are covered by
-`tests/adapters/step-cli-cleanup-ownership.test.ts`.
+`tests/adapters/step-cli-cleanup-ownership.test.ts`. Turn orchestration, held-result ordering and
+conversation-lock queue capacity (including rolling overlapping and failed-turn release) are covered
+by `tests/adapters/step-cli-run-turn.test.ts`.

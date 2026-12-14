@@ -428,7 +428,7 @@ function prepareCatalog(
   clampCatalogModelsToObservedCodexSupport(
     mergedModels,
     source.runtimeSupport.kind === "available"
-      ? supportedCodexReasoningEffortsFromObservedCatalog(source.runtimeSupport.catalog)
+      ? supportedCodexReasoningEffortsFromObservedCatalog(source.runtimeSupport.catalog, source.runtimeSupport.version)
       : null,
   );
   finalizeAutoReviewModelOverride(mergedModels, catalogModels, config);
