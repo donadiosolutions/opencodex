@@ -60,7 +60,7 @@ import {
 } from "./metadata";
 import { trustedAccountBoundNativeCatalogSlug } from "./account-models";
 import { applyAccountModelMetadata } from "./account-model-metadata";
-import { bundledCatalogCacheState, bundledCodexCatalogSnapshot, loadBundledCodexCatalogAsync } from "./bundled";
+import { bundledCatalogCacheState, bundledCatalogObservationSnapshot, bundledCodexCatalogSnapshot, loadBundledCodexCatalogAsync } from "./bundled";
 import { isMultiAgentV2Enabled } from "../features";
 import { clampCatalogModelsToCodexSupport } from "./effort";
 import { suppressedSyntheticMaxCatalogSlugs } from "./model-hints";
@@ -562,7 +562,7 @@ function writeRetainedCatalogSync({
     },
   });
   applyNativeRosterCapabilities(catalog.models, modelEntitlements, accountTargets, openaiContextCap, catalogModelsForMerge);
-  clampCatalogModelsToCodexSupport(catalog.models, { observedCatalog: bundledCodexCatalogSnapshot() });
+  clampCatalogModelsToCodexSupport(catalog.models, bundledCatalogObservationSnapshot());
   finalizeAutoReviewModelOverride(catalog.models, catalogModelsForMerge, config);
   applyAccountModelMetadata(
     catalog.models,

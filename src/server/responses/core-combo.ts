@@ -1030,6 +1030,7 @@ export async function executeComboResponses(
       : jsonContextOverflowResponse(message));
   let zeroOutputLimitFailure: { childLog: RequestLogContext; usage?: OcxUsage } | undefined;
   let lastFailureUpstreamCode: string | undefined;
+  let lastFailureText: string | undefined;
   const wantsStream = (rawBody as { stream?: unknown } | null)?.stream === true || (body as { stream?: unknown } | null)?.stream === true;
   // Local input admission refusals (#1524), while every failed target so far was one: such a
   // target sent nothing, so an exhausted ladder must not be reported as a provider rejection.
@@ -1170,7 +1171,7 @@ export async function executeComboResponses(
         aliases: [requestedModel],
         from: lastFailedTarget,
         to: { provider: targetRoute.providerName, model: targetRoute.modelId },
-        trigger: combo.quotaOnlyFallback ? "quota_exhausted" : fallbackTriggerForStatus(lastFailure.status),
+        trigger: combo.quotaOnlyFallback ? "quota_exhausted" : fallbackTriggerForStatus(lastFailure.status, lastFailureText),
         admission: options.admission,
         failureStatus: lastFailure.status,
         retryAfter: lastFailedRetryAfter ?? null,
@@ -1696,6 +1697,7 @@ export async function executeComboResponses(
     attemptRetained = true;
     lastFailure = failure.response;
     lastFailureUpstreamCode = failure.upstreamCode;
+    lastFailureText = failure.classificationText;
     toolChoiceRefusalsOnly = (toolChoiceRefusalsOnly ?? true) && isMandatoryToolChoiceRefusal(failure.response);
     const localDeadline = failure.response.status === 504 && upstreamErrorIsLocal(childLog);
     // A real target failure ends the session pin (#7525).

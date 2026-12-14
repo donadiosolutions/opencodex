@@ -27,7 +27,7 @@ import { CopilotAutoAdapterHandoff, type PassthroughAdapterHandoff, type Respons
 import type { ResponsesEffects } from "./response-effects";
 import { transientSendCapFor, type ResponsesSendBudget } from "./request-send-budget";
 import { renewMainQuotaDispatchForAttempt } from "../../codex/main-account-cache";
-import { isCanonicalOpenAiForwardProvider } from "../../providers/openai-tiers";
+import { isCanonicalOpenAiForwardProvider, isOpenAiOperatedResponsesDestination } from "../../providers/openai-tiers";
 import { isLocalUpstream } from "../../lib/local-upstream";
 import { resolveConnectTimeoutMs } from "../../stall-timeout";
 import { codexSafetyBufferingFilterOptions, createTerminalStatusTracker } from "../relay";
@@ -180,6 +180,13 @@ import { captureRetryDelay } from "../transaction-recovery-capture";
 import { recordAuthRefresh } from "../transaction-auth-capture";
 import { unboundPoolSpendRefusalResponse } from "../workflow-refusal";
 import { createNativeContinuationDispatch } from "./native-continuation-send";
+import {
+  attachInheritedConfigurationUpdateReasoning,
+  bindConfigurationUpdateEffortScope,
+  buildPassthroughConfigurationUpdateEffortScope,
+  rememberConfigurationUpdateEffortForLog,
+  rememberInspectedConfigurationUpdateEffort,
+} from "./configuration-update-effort";
 import { guardPassthroughCompletion, isResetReplacementStream, parseOutboundRequestBody, selectPassthroughResetResponse } from "./passthrough-completion";
 
 export type { PassthroughAdapterHandoff } from "./request-transport";
@@ -567,13 +574,12 @@ export async function preparePassthroughExchange(
     const passiveQuotaObserved = hasPassiveAccountQuota(route.providerName)
       && route.provider.authMode === "oauth";
     const noteInspectedPayload = (payload: unknown) => {
-      // First terminal stays authoritative even in metadata-only inspection, which
-      // intentionally continues parsing after a failed/incomplete terminal.
+      // The first terminal stays authoritative even when metadata inspection continues after it.
       const terminal = inspectedTerminalStatus(payload);
-      if (inspectedTerminal === null && terminal !== null) {
+      const isFirstTerminal = inspectedTerminal === null && terminal !== null;
+      if (isFirstTerminal) {
         inspectedTerminal = terminal;
-        // The client boundary accepts a terminal by event type, even without a
-        // response object. Such a terminal must permanently decline recall.
+        // A terminal accepted by event type without a response object permanently declines recall.
         if (terminal === "completed" && payload && typeof payload === "object"
           && "response" in payload && payload.response && typeof payload.response === "object"
           && !Array.isArray(payload.response) && "model" in payload.response) {
@@ -614,8 +620,8 @@ export async function preparePassthroughExchange(
       ) !== undefined) {
         inspectionSawUndeclaredTool = true;
       }
-      // The snapshot callback opts the inspector into output reconstruction. Compaction
-      // has no continuation cache, so use the parsed terminal here without adding retention.
+      rememberInspectedConfigurationUpdateEffort(logCtx, terminal, isFirstTerminal, inspectionSawUndeclaredTool, payload);
+      // For compaction, use the parsed terminal without opting into continuation retention.
       if (responseEffects.plaintextV2AgentMessageToolNames.size === 0 && !rememberPassthroughResponse
         && terminal === "completed" && inspectedTerminal === "completed" && payload && typeof payload === "object"
         && "response" in payload && payload.response && typeof payload.response === "object"
@@ -669,6 +675,9 @@ export async function preparePassthroughExchange(
           ).value
         : replayResponse) as typeof replayResponse;
       rememberPassthroughResponse?.(normalizedReplayResponse);
+      if (inspectedTerminal !== "failed" && (response.status === "completed" || response.status === "incomplete")) {
+        rememberConfigurationUpdateEffortForLog(logCtx, response.id);
+      }
       const firstCompletion = !inspectedCompletionSeen;
       inspectedCompletionSeen = true;
       if (firstCompletion && (inspectedTerminal === null || firstTerminalAllowsRecall)) {
@@ -685,7 +694,22 @@ export async function preparePassthroughExchange(
         }
       }
     };
-    recordAdapterReasoning(logCtx, request);
+    const recordPassthroughReasoning = (outbound: typeof request): void => {
+      bindConfigurationUpdateEffortScope(logCtx, buildPassthroughConfigurationUpdateEffortScope({
+        openAiOperated: isOpenAiOperatedResponsesDestination(route.provider),
+        providerName: route.providerName,
+        admissionPrincipalId: parsed._admissionPrincipalId,
+        admission: options.admission,
+        inboundTransport: options.inboundTransport,
+        replayScope: options.replayScope,
+        stateOptions: responseStateOptions(),
+        ownThreadId: parsed._codexOwnThreadId,
+        conversationId: logCtx.conversationId,
+      }));
+      attachInheritedConfigurationUpdateReasoning(logCtx, outbound);
+      recordAdapterReasoning(logCtx, outbound);
+    };
+    recordPassthroughReasoning(request);
     recordAdapterTier(logCtx, request);
     const actualHostKey = upstreamHostHealthKey(
       route.providerName,
@@ -1158,7 +1182,7 @@ export async function preparePassthroughExchange(
           });
         }
         refreshRequestToolAliases(request);
-        if (!replay) { recordAdapterReasoning(logCtx, request); recordAdapterTier(logCtx, request); }
+        if (!replay) { recordPassthroughReasoning(request); recordAdapterTier(logCtx, request); }
       } catch (err) {
         if (err instanceof CodexInstallationIdUnavailableError || err instanceof ContinuationReplayRequiredError) return { failed: transportFailureResponse(err) };
         upstream.abort();
@@ -1625,7 +1649,7 @@ export async function preparePassthroughExchange(
     }
     if (upstreamResponse.status === 429 && request.tierLog?.outcome.firstPartyOpenAiFlexModel
       && await isOpenAiFlexCapacityResponse(upstreamResponse, upstream.signal)) break passthroughRecovery;
-    const keyRotation = await rotatePassthroughKeyOn429({ config, route, parsed, response: upstreamResponse, adapterName: transportState.adapter.name, budgetSpent: () => sendBudgetExhausted(transientSendAttempts()), refetch: () => rebuildAndRefetch("key-429") }); if (keyRotation) { if ("failed" in keyRotation) return keyRotation.failed; upstreamResponse = keyRotation; continue passthroughRecovery; }
+    const keyRotation = await rotatePassthroughKeyOn429({ config, route, parsed, response: upstreamResponse, adapterName: transportState.adapter.name, signal: upstream.signal, onResponseReplaced: next => { upstreamResponse = next; }, budgetSpent: () => sendBudgetExhausted(transientSendAttempts()), refetch: () => rebuildAndRefetch("key-429") }); if (keyRotation) { if ("failed" in keyRotation) return keyRotation.failed; upstreamResponse = keyRotation; continue passthroughRecovery; }
     const captureAffinityResponse = (
       response: Response,
       captureAuthCtx: CodexAuthContext = admissionState.authCtx,
@@ -1934,8 +1958,7 @@ export async function preparePassthroughExchange(
   upstreamResponse = await guardPassthroughCompletion(
     upstreamResponse, request, config, upstream.signal, logCtx, rebuildAndRefetch,
   );
-  // Where this relay dials upstream. Local infrastructure (loopback / private / `.local` / `.lan`)
-  // is operator-trusted and its silent phases are normal. Use the refreshed serving URL.
+  // Judge silent phases against the refreshed serving URL, including operator-trusted local infrastructure.
   const localUpstream = isLocalUpstream(request.url);
 
   return {

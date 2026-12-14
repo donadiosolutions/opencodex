@@ -79,24 +79,11 @@ export const MAX_QUEUED_TURNS = 2;
  */
 
 interface ConversationLock {
-  /** Settles when every admitted turn has finished. */
-  tail: Promise<void>;
+  /** Settles when every queued turn ahead of this one has finished. */
+  chain: Promise<void>;
   /** Turns waiting or running; used to refuse an unbounded pile-up. */
   waiters: number;
 }
-
-/**
- * Per-conversation serialisation.
- *
- * StepCode serves ONE query per process, and this proxy's turn state is keyed by that process, so two
- * overlapping turns on one conversation overwrite each other's runtime, interrupt each other's query
- * and close each other's session — which is exactly what two clients sharing a `thread-id` produce,
- * and it was measured as both requests failing with `SESSION_NOT_FOUND` and `step_cli_session_closed`.
- * Turns are therefore queued in arrival order.
- *
- * Sequential traffic is unaffected: a turn that finishes before the next arrives takes an empty chain
- * and completes without yielding.
- */
 
 /**
  * Per-conversation serialisation.
@@ -126,32 +113,36 @@ export class ConversationQueueFullError extends Error {
  * Exported for its regression test: the queue cap is the only path in this adapter that refuses
  * rather than degrades, and it has to be observable to be trusted.
  */
-
-/**
- * Exported for its regression test: the queue cap is the only path in this adapter that refuses
- * rather than degrades, and it has to be observable to be trusted.
- */
 export async function withConversationLock<T>(handle: string, task: () => Promise<T>): Promise<T> {
-  const entry = conversationLocks.get(handle) ?? { tail: Promise.resolve(), waiters: 0 };
-  if (entry.waiters >= MAX_QUEUED_TURNS + 1) {
+  const existing = conversationLocks.get(handle);
+  if (existing && existing.waiters >= MAX_QUEUED_TURNS + 1) {
     throw new ConversationQueueFullError(
-      `StepCode serves one turn per conversation at a time and ${entry.waiters} are already queued for this one.`,
+      `StepCode serves one turn per conversation at a time and ${existing.waiters} are already queued for this one.`,
     );
   }
-  const previous = entry.tail;
+  const previous = existing?.chain ?? Promise.resolve();
   let release!: () => void;
   const gate = new Promise<void>(resolve => {
     release = resolve;
   });
-  entry.tail = previous.then(() => gate);
-  entry.waiters += 1;
-  conversationLocks.set(handle, entry);
-  await previous;
+  const chain = previous.then(
+    () => gate,
+    () => gate,
+  );
+  const lock: ConversationLock = existing ?? { chain, waiters: 0 };
+  lock.chain = chain;
+  lock.waiters += 1;
+  if (!existing) conversationLocks.set(handle, lock);
+  await previous.catch(() => undefined);
   try {
     return await task();
   } finally {
-    entry.waiters -= 1;
-    if (entry.waiters === 0) conversationLocks.delete(handle);
+    lock.waiters -= 1;
+    // Drop the entry once every queued turn on this handle has finished — otherwise the map
+    // would retain one settled promise per conversation handle for the life of the process.
+    if (lock.waiters === 0 && conversationLocks.get(handle) === lock) {
+      conversationLocks.delete(handle);
+    }
     release();
   }
 }

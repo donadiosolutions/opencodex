@@ -1,6 +1,6 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
-exports[`default output matches the pre-option snapshot; explicit false is byte-identical 1`] = `"bca1e459b18f8046f5df0e8ed72d08a2795d620eb5c77a57443fc2ce7dd9235c"`;
+exports[`default output matches the pre-option snapshot; explicit false is byte-identical 1`] = `"0522b2531f5c17f8cf7dfd9c56f4450a690992a5e57b14d50ffdb00fed485181"`;
 
 exports[`upgraded gpt-6-astra after 1 convergence passes (unnamed) 1`] = `"ce249c412c6762beada336d778315b9565ae94a99356e177556b1b60d780e01b"`;
 
