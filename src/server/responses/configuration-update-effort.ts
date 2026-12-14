@@ -274,7 +274,8 @@ export function attachInheritedConfigurationUpdateReasoning(
   logCtx: object,
   request: AdapterRequest,
 ): void {
-  if (request.reasoningLog || !request.outboundPreviousResponseId) return;
+  if (!request.outboundPreviousResponseId
+    || (request.reasoningLog && request.reasoningLog.wireField !== "reasoning.effort")) return;
   const scope = logEffortScopes.get(logCtx);
   if (!scope) return;
   const inherited = lookupConfigurationUpdateEffort(scope, request.outboundPreviousResponseId);

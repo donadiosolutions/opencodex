@@ -608,9 +608,11 @@ export function createResponsesPassthroughAdapter(provider: OcxProviderConfig): 
       // and an absent emitted field must not acquire an inferred effective effort.
       const wireEffort = isPlainObject(wireBody) && isPlainObject(wireBody.reasoning)
         ? wireBody.reasoning.effort : undefined;
-      const reasoningLog: AdapterRequest["reasoningLog"] = typeof wireEffort === "string" && wireEffort.length > 0
-        ? { effectiveEffort: wireEffort, wireField: "reasoning.effort", wireValue: wireEffort }
-        : undefined;
+      const reasoningLog: AdapterRequest["reasoningLog"] = configUpdateEffort
+        ? configurationUpdateReasoningLog(configUpdateEffort)
+        : typeof wireEffort === "string" && wireEffort.length > 0
+          ? { effectiveEffort: wireEffort, wireField: "reasoning.effort", wireValue: wireEffort }
+          : undefined;
       const releaseBodyObservation = translatorBudget.observeExternallyCapped(
         "passthrough_serialization",
         Buffer.byteLength(body, "utf8"),
@@ -633,7 +635,6 @@ export function createResponsesPassthroughAdapter(provider: OcxProviderConfig): 
         ...(plaintextV2AgentMessageToolNames ? { plaintextV2AgentMessageToolNames } : {}),
         ...(plaintextV2AgentMessageAliasedToolNames ? { plaintextV2AgentMessageAliasedToolNames } : {}),
         ...(convertedMuseToolNameAliases ? { convertedMuseToolNameAliases } : {}),
-        ...(configUpdateEffort ? { reasoningLog: configurationUpdateReasoningLog(configUpdateEffort) } : {}),
         ...(tierLog ? { tierLog } : {}),
         ...(reasoningLog ? { reasoningLog } : {}),
       };

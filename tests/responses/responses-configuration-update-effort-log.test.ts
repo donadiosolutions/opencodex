@@ -232,9 +232,10 @@ describe("issue #9578: mid-thread configuration_update reasoning effort logging"
     });
     expect(t1.status).toBe(200);
     expect(t1.row.requestedEffort).toBe("low");
-    expect(t1.row.effectiveEffort).toBeUndefined();
+    expect(t1.row.effectiveEffort).toBe("low");
+    expect(t1.row.reasoningWireField).toBe("reasoning.effort");
     expect(t1.row.attempts?.[0]?.requestedEffort).toBe("low");
-    expect(t1.row.attempts?.[0]?.effectiveEffort).toBeUndefined();
+    expect(t1.row.attempts?.[0]?.effectiveEffort).toBe("low");
 
     // Turn 2: switch low -> high via configuration_update.
     const t2 = await runTurn(cfg, {
@@ -372,8 +373,9 @@ describe("issue #9578: mid-thread configuration_update reasoning effort logging"
     });
     expect(gw.status).toBe(200);
     expect(gw.row.requestedEffort).toBe("low");
-    expect(gw.row.effectiveEffort).toBeUndefined();
-    expect(gw.row.attempts?.[0]?.effectiveEffort).toBeUndefined();
+    expect(gw.row.effectiveEffort).toBe("low");
+    expect(gw.row.reasoningWireField).toBe("reasoning.effort");
+    expect(gw.row.attempts?.[0]?.effectiveEffort).toBe("low");
 
     const chat = makeConfig({
       adapter: "openai-chat",
@@ -543,9 +545,9 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       baseline: string;
       update?: Record<string, unknown>;
       wantRequested: string;
-      wantEffective: string | undefined;
+      wantEffective: string;
     }> = [
-      { baseline: "xhigh", wantRequested: "xhigh", wantEffective: undefined },                           // r0
+      { baseline: "xhigh", wantRequested: "xhigh", wantEffective: "xhigh" },                           // r0
       { parent: "r0", baseline: "xhigh", update: configUpdate("high"), wantRequested: "xhigh", wantEffective: "high" }, // r1
       { parent: "r1", baseline: "xhigh", wantRequested: "xhigh", wantEffective: "high" },                // r2
       { parent: "r2", baseline: "xhigh", update: configUpdate("low"), wantRequested: "xhigh", wantEffective: "low" },   // r3
@@ -553,10 +555,10 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       { parent: "r4", baseline: "xhigh", update: configUpdate("high"), wantRequested: "xhigh", wantEffective: "high" }, // r5
       { parent: "r4", baseline: "xhigh", update: formatOnlyUpdate(), wantRequested: "xhigh", wantEffective: "low" },    // r6
       { parent: "r6", baseline: "xhigh", wantRequested: "xhigh", wantEffective: "low" },                 // r7
-      { parent: "r0", baseline: "medium", wantRequested: "medium", wantEffective: undefined },           // r8
+      { parent: "r0", baseline: "medium", wantRequested: "medium", wantEffective: "medium" },           // r8
       { parent: "r5", baseline: "xhigh", wantRequested: "xhigh", wantEffective: "high" },                // r9
-      { baseline: "xhigh", wantRequested: "xhigh", wantEffective: undefined },                           // r10
-      { parent: "missing", baseline: "medium", wantRequested: "medium", wantEffective: undefined },      // r11
+      { baseline: "xhigh", wantRequested: "xhigh", wantEffective: "xhigh" },                           // r10
+      { parent: "missing", baseline: "medium", wantRequested: "medium", wantEffective: "medium" },      // r11
     ];
     for (let i = 0; i < 17; i++) {
       turns.push({ parent: "r5", baseline: "xhigh", wantRequested: "xhigh", wantEffective: "high" });
@@ -683,7 +685,8 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
     }, { "thread-id": "thread-foreign", "session-id": "sess-foreign" });
     expect(foreign.status).toBe(200);
     expect(foreign.row.requestedEffort).toBe("xhigh");
-    expect(foreign.row.effectiveEffort).toBeUndefined();
+    expect(foreign.row.effectiveEffort).toBe("xhigh");
+    expect(foreign.row.reasoningWireField).toBe("reasoning.effort");
   }, 20_000);
 
   test("native steering continuation and observer update and remember configuration_update effort without clobbering on base-only frames", () => {
@@ -845,7 +848,7 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       stream: true,
       store: true,
     });
-    expect(b1.effectiveEffort).toBeUndefined();
+    expect(b1.effectiveEffort).toBe("low");
 
     // Even if Caller A and Caller B send the SAME client-supplied thread-id, Caller B stays isolated.
     clearResponseStateForTests();
@@ -867,7 +870,7 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       stream: true,
       store: true,
     }, { "thread-id": "shared-thread" });
-    expect(bShared.effectiveEffort).toBeUndefined();
+    expect(bShared.effectiveEffort).toBe("low");
 
     // Anonymous thread-less loopback callers fail closed (never share an empty bucket).
     clearResponseStateForTests();
@@ -889,7 +892,7 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       stream: true,
       store: true,
     });
-    expect(anon2.effectiveEffort).toBeUndefined();
+    expect(anon2.effectiveEffort).toBe("low");
 
     // Direct unit check: replayOwnerKey === null without a live connectionScope fails closed.
     const nullScope = buildPassthroughConfigurationUpdateEffortScope({
@@ -936,7 +939,7 @@ describe("CLIProxyAPI f545229 parity: previous_response_id continuation effort i
       stream: true,
       store: true,
     });
-    expect(afterPoison.row.effectiveEffort).toBeUndefined();
+    expect(afterPoison.row.effectiveEffort).toBe("low");
 
     // Combo child targeting an OpenAI-operated Responses provider propagates requestedEffort and effectiveEffort.
     const comboCfg = {
