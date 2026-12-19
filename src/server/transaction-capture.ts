@@ -21,7 +21,7 @@ import { initializeRecoveryAvailability, captureRecoveryDispatch, captureReplayR
 import { recordAuthSend } from "./transaction-auth-capture";
 
 const clocks = new WeakMap<TransactionDiagnosticsV1, { start: number; output?: number; terminal?: number; sent?: number; event?: number; firstEvent?: number; connect?: number; finalized?: number; lastSend?: DiagnosticSendV1 }>();
-type SendOwner = { attemptId?: string; sendCount: number; sends?: DiagnosticSendV1[] };
+type SendOwner = { attemptId?: string; sendCount: number; adapterSendCount?: number; sends?: DiagnosticSendV1[] };
 const sendOwners = new WeakMap<object, SendOwner>();
 
 function sendOwnerFor(attempt: NonNullable<RequestLogContext["activeAttempt"]>): SendOwner {
@@ -32,6 +32,16 @@ function sendOwnerFor(attempt: NonNullable<RequestLogContext["activeAttempt"]>):
     activeSends.delete(attempt);
   }
   return owner;
+}
+
+/** Keep explicit adapter receipts for sends that bypass the instrumented executor. */
+export function recordAdapterOwnedSend(ctx: RequestLogContext): void {
+  captureSafely(() => {
+    const attempt = ctx.activeAttempt;
+    if (!attempt || sealedCredentialRefusals.has(attempt)) return;
+    const owner = sendOwnerFor(attempt);
+    owner.adapterSendCount = (owner.adapterSendCount ?? 0) + 1;
+  });
 }
 
 /** Adapter-owned I/O may bypass the supplied fetch. Keep that invocation count
@@ -707,7 +717,10 @@ export function finalizeDiagnostics(ctx: RequestLogContext, status: number, requ
     }
     if (ctx.activeAttempt && !sealedCredentialRefusals.has(ctx.activeAttempt)) {
       const owner = sendOwners.get(ctx.activeAttempt);
-      if (owner && owner.attemptId === ctx.activeAttempt.attemptId) ctx.activeAttempt.sendCount = owner.sendCount;
+      if (owner && owner.attemptId === ctx.activeAttempt.attemptId) {
+        // A physical send can be reported by both the adapter and its executor.
+        ctx.activeAttempt.sendCount = Math.max(owner.sendCount, owner.adapterSendCount ?? 0);
+      }
     }
     d.terminalMappedStatus = status;
     finishRecoveryCapture(d, status);

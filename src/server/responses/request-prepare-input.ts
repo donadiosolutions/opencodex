@@ -9,7 +9,7 @@ import { previousResponseRestoredPrefixLength, markBodyNonPersistable, previousR
 import { formatErrorResponse } from "../../bridge";
 import type { OcxParsedRequest } from "../../types";
 import { buildToolBridgeMaps } from "./collaboration";
-import { acpResumeOwner } from "./replay-owner";
+import { acpResumeOwner, httpAcpResumeOwner } from "./replay-owner";
 import { bindTurnTerminationScope } from "../../responses/turn-termination";
 import { parseRequest } from "../../responses/parser";
 import { responsesHasFileImage, responsesHasInstructionImage } from "../../adapters/claude-cli/instruction-images";
@@ -35,9 +35,11 @@ export function prepareResponsesInput(
     inboundClientThreadId: string | undefined;
     cursorClientThreadId: string | undefined;
     replayPrincipal: string | undefined;
+    originalBody: unknown;
+    promotedSessionId: string | undefined;
   },
 ) {
-  const { inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId, replayPrincipal } = scope;
+  const { inboundWire, concreteSelection, previousResponseInputExpanded, inboundOwnThreadId, inboundClientThreadId, cursorClientThreadId, replayPrincipal, originalBody, promotedSessionId } = scope;
   const translatorBudget = options.translatorBudget;
   // Remote Link holds and request-log fields (design T4 sections 5, 9.1): the expanded input, before any upstream I/O.
   if (!options.comboReplaySnapshot) observeLinkTurnExpansion(options.linkTurn, req, logCtx, body, previousResponseInputExpanded ? "chained"
@@ -97,7 +99,9 @@ export function prepareResponsesInput(
     if (options.directRequest) parsed = options.directRequest.decode(parsed);
     parsed._nativeReasoningRetention = resolveNativeReasoningRetention(config);
     parsed._admissionPrincipalId = replayPrincipal;
-    parsed._acpResumeOwner = acpResumeOwner(replayPrincipal, inboundOwnThreadId, options.acpResumeConnection, config);
+    parsed._acpResumeOwner = options.inboundTransport === "websocket"
+      ? acpResumeOwner(replayPrincipal, inboundOwnThreadId, options.acpResumeConnection, config)
+      : httpAcpResumeOwner(replayPrincipal, inboundOwnThreadId, config, originalBody);
     // Capture before route rewrites or hosted sidecars can add tools; replayed catalogs are history.
     // Direct decoders already own current function names (including legacy Chat functions).
     // Project only those names; bridging the conversation would retain its reasoning twice.
@@ -136,6 +140,7 @@ export function prepareResponsesInput(
     parsed._codexNewHistory = codexTurnStartsNewHistory(body, req.headers,
       options.inboundTransport === "websocket" ? "websocket" : undefined);
     parsed._promptCacheKeyIsSharedCohort = options.promptCacheKeyIsSharedCohort;
+    if (promotedSessionId && options.promptCacheKeyIsSharedCohort !== false) parsed._promotedPromptCacheSessionId = promotedSessionId;
     // The body may have been rebuilt since the inbound observation (previous-response
     // expansion); alias the parsed raw body to the same draft so the outbound
     // observation at the adapter seam still finds it.
@@ -228,6 +233,7 @@ export function reparseRecoveredInput(body: unknown, parsed: OcxParsedRequest, c
     "_clientThreadId",
     "_codexOwnThreadId",
     "_promptCacheKeyIsSharedCohort",
+    "_promotedPromptCacheSessionId",
     "_cursorClientThreadId",
     "_reasoningReplayScope",
     "_admissionPrincipalId",

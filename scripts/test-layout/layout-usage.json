@@ -1,13 +1,6 @@
 {
-  "usage-telemetry-client.test.ts": "usage",
-  "usage-telemetry-core-boundary.test.ts": "usage",
-  "usage-telemetry-collector-worker.test.ts": "usage",
-  "usage-telemetry-collector-typecheck.test.ts": "usage",
-  "usage-telemetry-collector-privacy.test.ts": "usage",
-  "server-telemetry-routes.test.ts": "server",
-  "cli-telemetry.test.ts": "cli",
-  "docs-telemetry-dashboard.test.ts": "ci-workflows",
-
+  "usage-cost-antigravity-gemini4.test.ts": "usage",
+  "session-inspector.test.ts": "server",
   "usage-client-attribution.test.ts": "usage",
   "usage-credit-ledger-regressions.test.ts": "usage",
   "usage-provider-credit-price.test.ts": "usage",
@@ -33,11 +26,19 @@
   "safe-response-headers.test.ts": "server",
   "turn-state-handles.test.ts": "server",
   "turn-state-handles-e2e.test.ts": "server",
+  "usage-telemetry-client.test.ts": "usage",
+  "usage-telemetry-core-boundary.test.ts": "usage",
+  "usage-telemetry-collector-worker.test.ts": "usage",
+  "usage-telemetry-collector-typecheck.test.ts": "usage",
+  "usage-telemetry-collector-privacy.test.ts": "usage",
+  "server-telemetry-routes.test.ts": "server",
+  "cli-telemetry.test.ts": "cli",
+  "docs-telemetry-dashboard.test.ts": "ci-workflows",
+  "inference-provider-log.test.ts": "usage",
   "usage-rollup.test.ts": "usage",
   "usage-compaction.test.ts": "usage",
   "usage-accounting-store.test.ts": "usage",
   "usage-detail-retention.test.ts": "usage",
   "usage-reporting-timezone.test.ts": "usage",
-  "api-compacted-usage.test.ts": "server",
-  "usage-cost-antigravity-gemini4.test.ts": "usage"
+  "api-compacted-usage.test.ts": "server"
 }

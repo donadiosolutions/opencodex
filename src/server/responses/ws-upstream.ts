@@ -30,6 +30,8 @@ import { TURN_STATE_BINDING_INIT } from "../turn-state-handles";
 import { CodexWsSession } from "./codex-ws-session";
 import { codexWsPool, codexWsReuseIdentity } from "./codex-ws-pool";
 import { planCodexWsContinuation, type CodexWsContinuationDecisionReason } from "./codex-ws-continuation";
+import type { AttemptWsFallback } from "../../usage/attempt-wire";
+import { markAttemptWire } from "./attempt-wire-marks";
 import { codexWsCreateFrameExceedsLimit, type CodexWsPreOutputRefusalHold } from "./codex-ws-wire";
 import { isLoopbackUrl, rewriteWebSocketDial } from "../../plugins/upstream-hooks";
 import { outboundCredentials } from "../../lib/outbound-credential-registry";
@@ -169,6 +171,14 @@ function guardDialCredentials(beforeDispatch: PhysicalHeaderGuard | undefined, d
   return actual => { beforeDispatch(actual); finalCredentials(effective); };
 }
 
+/** #9434: an HTTPS answer to a send that had already taken a socket session names why the socket did not serve it. */
+function wsFellBack(response: Promise<Response>, reason: AttemptWsFallback): Promise<Response> {
+  return response.then(served => {
+    if (served instanceof Response) markAttemptWire(served, { transport: "https", wsFallback: reason });
+    return served;
+  });
+}
+
 /** Select the bounded WS lane or HTTP fallback, forwarding receipts at physical dispatch. */
 export async function codexWsUpstreamFetch(
   url: string,
@@ -191,6 +201,7 @@ export async function codexWsUpstreamFetch(
   caller?: string,
   recoverPhysicalSend?: (send: () => Promise<void>, estimatedInputTokens: number) => Promise<boolean>,
   providerName?: string,
+  onFrameSent?: (serviceTier: unknown, model?: unknown) => void,
 ): Promise<Response> {
   const prepared = prepareCodexWsRequest(url, init);
   if (!prepared) return sseFallback(url, prepareCodexHttpInit(url, init));
@@ -288,7 +299,7 @@ export async function codexWsUpstreamFetch(
     session = pooled ?? new CodexWsSession(dial.url, dial.headers, false, undefined, dial.proxy);
     if (!session.busy && !session.reserve()) {
       session.dispose();
-      return sseFallback(url, init);
+      return wsFellBack(sseFallback(url, init), "session-unavailable");
     }
     if (legacyIncremental && prepared.canonical && dial.url === CODEX_RESPONSES_WS_URL
       && session.retainable && (!control || control.kind === "steering")) {
@@ -313,7 +324,7 @@ export async function codexWsUpstreamFetch(
           const fresh = new CodexWsSession(retryDial.url, retryDial.headers, false, undefined, retryDial.proxy);
           if (!fresh.reserve()) { fresh.dispose(); return sseFallback(url, init); }
           return codexWsExchange({ session: fresh, url, init, prepared, sseFallback, onQuota, beforeDispatch: retryGuard,
-            onTransport, observeTransport, nativeControl: control, beforeContinuation, onPhysicalDispatch: () => onPhysicalDispatch?.(frameText), onContinuationDispatch, preOutputRefusalHold,
+            onTransport, observeTransport, nativeControl: control, beforeContinuation, onPhysicalDispatch: () => onPhysicalDispatch?.(frameText), onContinuationDispatch, onFrameSent, preOutputRefusalHold,
             bunVersion: typeof runtime === "string" ? runtime : runtime.version,
             metadataContext: codexWsMetadataContext(init, prepared.model) });
         };
@@ -322,19 +333,19 @@ export async function codexWsUpstreamFetch(
       decision(!legacyIncremental ? "disabled" : dial.url !== CODEX_RESPONSES_WS_URL ? "unsupported-shape" : "cold-connection", 0);
     }
   } catch {
-    return sseFallback(url, init);
+    return wsFellBack(sseFallback(url, init), "session-unavailable");
   }
   const incrementalPlan = incrementalEligible ? prepareIncrementalFrame(session, frameText, caller) : undefined;
   const outboundPrepared = incrementalPlan ? { ...prepared, frameText: incrementalPlan.frameText } : exchangePrepared;
   if (codexWsCreateFrameExceedsLimit(outboundPrepared.frameText)) {
     session.dispose();
-    return sseFallback(url, init);
+    return wsFellBack(sseFallback(url, init), "frame-too-large");
   }
   return codexWsExchange({
     session, url, init, prepared: outboundPrepared, incrementalPlan, sseFallback, onQuota, beforeDispatch: frameGuard,
     onTransport, observeTransport,
     nativeControl: control,
-    beforeContinuation, onPhysicalDispatch, onContinuationDispatch,
+    beforeContinuation, onPhysicalDispatch, onContinuationDispatch, onFrameSent,
     continuationFrameText,
     retryFullInput,
     onContinuationDecision: decision,

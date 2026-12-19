@@ -18,7 +18,7 @@ import { projectLocalModelRefusalLog } from "../request-log-failure-detail";
 import type { TranslatorBudget } from "../../lib/translator-budget";
 import type { OcxProviderConfig } from "../../types";
 import type { ResponsesRequestContext } from "./core-options";
-import { jsonContextOverflowResponse, streamingContextOverflowResponse } from "./context-overflow";
+import { jsonContextOverflowResponse, providerContextOverflowExit, streamingContextOverflowResponse } from "./context-overflow";
 import { carryReplayRefusal } from "../../lib/upstream-retry";
 import { rewriteUpstreamPolicyRefusal } from "./policy-refusal";
 import { isCanonicalOpenRouterTarget } from "../../providers/openrouter-routing";
@@ -105,6 +105,12 @@ export function projectAdapterUpstreamRefusal(
     return carryReplayRefusal(upstreamResponse, clientRequestedStream
       ? streamingContextOverflowResponse(clientFacingModelText(options.clientModelLabel), translatorBudget)
       : jsonContextOverflowResponse());
+  }
+  const providerOverflow = providerContextOverflowExit(status, errorText, clientRequestedStream,
+    clientFacingModelText(options.clientModelLabel), translatorBudget);
+  if (providerOverflow) {
+    options.onCompactionRecoveryAdapterEvent?.(providerOverflow.event);
+    return carryReplayRefusal(upstreamResponse, providerOverflow.response);
   }
   return rewriteUpstreamPolicyRefusal({
     status, errorText, stream: clientRequestedStream,

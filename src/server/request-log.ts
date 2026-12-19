@@ -1,33 +1,50 @@
-import { existsSync, readFileSync } from "node:fs";
+import {
+  captureUpstreamError,
+  captureUpstreamErrorParsed,
+  catalogModelSupportsServiceTier,
+  httpStatusForTerminalStatus,
+  httpStatusFromTerminalError,
+  markLocalRequestLogRefusal,
+  readConfiguredCodexServiceTier,
+  usageFromResponsesPayload,
+} from "./request-log-payload";
+export {
+  catalogModelSupportsServiceTier,
+  httpStatusForTerminalStatus,
+  httpStatusFromTerminalError,
+  markLocalRequestLogRefusal,
+  readConfiguredCodexServiceTier,
+  usageFromResponsesPayload,
+};
 import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { CODEX_CONFIG_PATH, readRootTomlString } from "../codex/paths";
+import { finalizeSessionInspectorLog } from "../session-inspector/request-log-hook";
 import { clientNameField, normalizeRecordedClient, type UsageClient } from "../usage/client";
 import { daybreakProgramFields, observeDaybreakProgram, type DaybreakProgramFields } from "../usage/daybreak-program";
 import { anthropicAccountTagField, stampApiKeyAccountLabel, usesApiKeyAccount } from "../providers/label";
 import { finalizeProviderCacheAffinity } from "./request-log-cache-affinity";
-import { aggregateAttemptUsage } from "./request-log-attempt-usage";
+import { aggregateAttemptUsage, completeParsedAttemptCharge } from "./request-log-attempt-usage";
 export { aggregateAttemptUsage } from "./request-log-attempt-usage";
 
 import { attemptAccountChanged, sealRequestAttemptIdentity } from "./request-log-account-rotation";
 export { sealRequestAttemptIdentity };
 import { credentialRecoveryStatus, retainRefusedAccount, sealedCredentialRefusals } from "./request-log-attempt-recovery";
 export { noteAttemptRecoveryWithheld } from "./request-log-attempt-recovery";
-import { bareVerdictRowErrorCode, captureUpstreamTerminalDiagnostics, guardedRowCopy, linkLogField, notifyLinkTurnFinal, upstreamDiagnosticLogFields, type LinkRequestLogCarrier, type UpstreamErrorDiagnostics, type UpstreamErrorPayload } from "./request-log-terminal-status";
+import { bareVerdictRowErrorCode, linkLogField, notifyLinkTurnFinal, upstreamDiagnosticLogFields, type LinkRequestLogCarrier, type UpstreamErrorDiagnostics } from "./request-log-terminal-status";
 export { noteUpstreamRequestId } from "./request-log-terminal-status";
 import type { ResponsesTerminalStatus } from "../bridge";
 import {
   classifyError,
   CYBER_POLICY_ERROR_CODE,
-  httpStatusFromTerminalError as httpStatusFromClassifiedTerminalError,
   isClientClosedMessage,
   isCyberPolicyCode,
   isUpstreamResetReplayRefusedMessage,
   responsesCompletionError,
   upstreamErrorMessageFromPayload,
 } from "../lib/errors";
-import { CODEX_CONFIG_PATH, readRootTomlString } from "../codex/paths";
 import type { CodexAffinityMove, CodexAffinityReason } from "../codex/routing";
 import type { CodexAuthContext } from "../codex/auth-context";
-import { readCodexCatalogPath } from "../codex/catalog";
 import type { AttemptTierOutcome, CacheAffinityLogReason, CacheAffinityOutcome, OcxProviderConfig, OcxUsage } from "../types";
 import { captureSafely, diagnosticFinalizedClock, finalizeDiagnostics, finishAttemptDiagnostics, recordContextEstimate, recordProtocolEvent, recordPersistenceOutcome } from "./transaction-capture";
 import { noteRecoveryDispatch } from "./transaction-recovery-capture";
@@ -44,7 +61,7 @@ export { registerCommittedTerminalCooldownHandler } from "./request-log-committe
 import { reportCommittedTerminalCooldown, type CommittedComboLogFields } from "./request-log-committed-terminal";
 import type { UpstreamCondition } from "../lib/upstream-condition";
 import { boundedServiceTier, errorDetailFor, projectErrorDetail } from "../usage/error-detail";
-import { incompleteReasonDetail, upstreamErrorIsLocal, type FailureDetail } from "./request-log-failure-detail";
+import { upstreamErrorIsLocal, type FailureDetail } from "./request-log-failure-detail";
 import {
   appendUsageEntry,
   classifyCacheTelemetryProvenance,
@@ -115,8 +132,11 @@ import {
   type PersistedJevDecisionV1,
 } from "../usage/jev-stats";
 import { generationWindowFields, recordGenerationEvent } from "./request-log-generation-window";
+import { bindInferenceProviderLog, inferenceProviderField, type InferenceProviderFields } from "./request-log-inference-provider";
 import type { RequestMetricsRecorder } from "./request-metrics";
 import { requestBodyField, requestBodyLogField, type RequestBodyEntryField, type RequestBodyLogContext } from "./request-body-facts";
+import { clientDeliveryField } from "../usage/client-delivery";
+import type { ClientDeliveryEntryField, ClientDeliveryLogContext } from "./client-delivery";
 import type {
   CacheDiagnosticDraft,
   CacheDiagnosticFinalFacts,
@@ -140,7 +160,7 @@ export function cacheDiagnosticsObserving(): boolean {
   return cacheDiagnosticHooks()?.enabled() === true;
 }
 
-export interface RequestLogContext extends DaybreakProgramFields, UpstreamErrorDiagnostics, LinkRequestLogCarrier, RequestBodyLogContext, CommittedComboLogFields {
+export interface RequestLogContext extends DaybreakProgramFields, UpstreamErrorDiagnostics, LinkRequestLogCarrier, RequestBodyLogContext, CommittedComboLogFields, InferenceProviderFields, ClientDeliveryLogContext {
   model: string;
   provider: string;
   client?: UsageClient;
@@ -334,6 +354,7 @@ export interface RequestLogContext extends DaybreakProgramFields, UpstreamErrorD
   jevDecision?: PersistedJevDecisionV1;
   /** Opt-in shadow evidence, normalized again at the logging boundary. */
   claudeCompatibility?: PersistedClaudeCompatibilityLog;
+  sessionInspectorTurnId?: string;
 }
 
 export function observeCacheDiagnosticInbound(
@@ -355,7 +376,7 @@ export function rebindCacheDiagnosticBody(
   cacheDiagnosticHooks()?.rebind(body, draft);
 }
 
-export interface RequestLogEntry extends DaybreakProgramFields, UpstreamErrorDiagnostics, LinkRequestLogCarrier, RequestBodyEntryField {
+export interface RequestLogEntry extends DaybreakProgramFields, UpstreamErrorDiagnostics, LinkRequestLogCarrier, RequestBodyEntryField, InferenceProviderFields, ClientDeliveryEntryField {
   requestId: string;
   client?: UsageClient;
   clientName?: string;
@@ -576,6 +597,7 @@ export function requestLogEntryFromPersistedUsage(entry: PersistedUsageEntry): R
     ...(entry.localTerminalReason ? { localTerminalReason: entry.localTerminalReason } : {}),
     ...(isKnownInboundTransport(entry.inboundTransport) ? { inboundTransport: entry.inboundTransport } : {}),
     ...linkLogField(entry.link), ...requestBodyField(entry.requestBody),
+    ...clientDeliveryField(entry.clientDelivery),
     ...(entry.conversationId ? { conversationId: entry.conversationId } : {}),
     ...(isCodexUsageAccountLogLabel(entry.accountLogLabel)
       ? { accountLogLabel: entry.accountLogLabel }
@@ -603,7 +625,7 @@ export function requestLogEntryFromPersistedUsage(entry: PersistedUsageEntry): R
       ? { modelSupportsServiceTier: entry.modelSupportsServiceTier }
       : {}),
     ...(entry.responseServiceTier ? { responseServiceTier: entry.responseServiceTier } : {}),
-    ...(entry.tierOutcome ? { tierOutcome: entry.tierOutcome } : {}),
+    ...(entry.tierOutcome ? { tierOutcome: entry.tierOutcome } : {}), ...inferenceProviderField(entry),
     ...modelIdentityLogFields(entry),
     ...daybreakProgramFields(entry),
     status: entry.status,
@@ -780,6 +802,7 @@ export function addRequestLog(entry: RequestLogEntry) {
   if (shadowCallRewrittenFrom) retained.shadowCallRewrittenFrom = shadowCallRewrittenFrom;
   else delete retained.shadowCallRewrittenFrom;
   if (!program.daybreakProgramOutcome) delete retained.daybreakProgramOutcome;
+  if (!program.daybreakProgramReason) delete retained.daybreakProgramReason;
   delete retained.upstreamError;
   if (localTerminalReason) retained.localTerminalReason = localTerminalReason;
   else delete retained.localTerminalReason;
@@ -826,6 +849,7 @@ export function addRequestLog(entry: RequestLogEntry) {
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}),
       ...(entry.localTerminalReason ? { localTerminalReason: entry.localTerminalReason } : {}),
       ...(isKnownInboundTransport(entry.inboundTransport) ? { inboundTransport: entry.inboundTransport } : {}),
+      ...clientDeliveryField(entry.clientDelivery),
       ...(isCodexUsageAccountLogLabel(entry.accountLogLabel)
         ? { accountLogLabel: entry.accountLogLabel }
         : {}),
@@ -857,7 +881,7 @@ export function addRequestLog(entry: RequestLogEntry) {
         ? { modelSupportsServiceTier: entry.modelSupportsServiceTier }
         : {}),
       ...(entry.responseServiceTier ? { responseServiceTier: entry.responseServiceTier } : {}),
-      ...(entry.tierOutcome ? { tierOutcome: entry.tierOutcome } : {}),
+      ...(entry.tierOutcome ? { tierOutcome: entry.tierOutcome } : {}), ...inferenceProviderField(entry),
       status: entry.status,
       durationMs: entry.durationMs,
       ...(entry.firstOutputMs !== undefined ? { firstOutputMs: entry.firstOutputMs } : {}),
@@ -1015,6 +1039,7 @@ export function recordAdapterTierMetadata(
   delete logCtx.activeTierMetadata;
   const attempt = logCtx.activeAttempt;
   if (attempt) delete attempt.tierOutcome;
+  bindInferenceProviderLog(logCtx, attempt, metadata);
 
   try {
     const outcome = metadata?.outcome;
@@ -1083,44 +1108,12 @@ export function requestLogSpeedLabel(serviceTier: string | undefined): string | 
   return undefined;
 }
 
-export function readConfiguredCodexServiceTier(): string | undefined {
-  try {
-    if (!existsSync(CODEX_CONFIG_PATH)) return undefined;
-    return readRootTomlString(readFileSync(CODEX_CONFIG_PATH, "utf-8"), "service_tier") ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Local root config provenance only; never an assertion about a remote client. */
 export function readConfiguredCodexEffort(): string | undefined {
   try {
     if (!existsSync(CODEX_CONFIG_PATH)) return undefined;
     return readRootTomlString(readFileSync(CODEX_CONFIG_PATH, "utf-8"), "model_reasoning_effort") ?? undefined;
   } catch { return undefined; }
-}
-
-export function catalogModelSupportsServiceTier(modelId: string, serviceTier: string | undefined): boolean | undefined {
-  if (!serviceTier) return undefined;
-  const requestTier = serviceTier.trim().toLowerCase() === "fast" ? "priority" : serviceTier.trim();
-  try {
-    const catalogPath = readCodexCatalogPath();
-    if (!existsSync(catalogPath)) return undefined;
-    const catalog = JSON.parse(readFileSync(catalogPath, "utf-8")) as { models?: unknown };
-    const models = Array.isArray(catalog.models) ? catalog.models : [];
-    const entry = models.find(model => {
-      if (!model || typeof model !== "object") return false;
-      return (model as { slug?: unknown; id?: unknown }).slug === modelId
-        || (model as { slug?: unknown; id?: unknown }).id === modelId;
-    });
-    if (!entry || typeof entry !== "object") return undefined;
-    const tiers = (entry as { service_tiers?: unknown }).service_tiers;
-    return Array.isArray(tiers) && tiers.some(tier => (
-      tier && typeof tier === "object" && (tier as { id?: unknown }).id === requestTier
-    ));
-  } catch {
-    return undefined;
-  }
 }
 
 export function applyResponseLogMetadata(
@@ -1172,77 +1165,6 @@ export function applyResponseLogMetadata(
   }
 }
 
-export function usageFromResponsesPayload(usage: unknown): OcxUsage | undefined {
-  if (!usage || typeof usage !== "object") return undefined;
-  const raw = usage as {
-    input_tokens?: unknown;
-    output_tokens?: unknown;
-    input_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown; cache_write_1h_tokens?: unknown };
-    output_tokens_details?: { reasoning_tokens?: unknown };
-    total_tokens?: unknown;
-    prompt_tokens?: unknown;
-    completion_tokens?: unknown;
-    prompt_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown };
-    completion_tokens_details?: { reasoning_tokens?: unknown };
-  };
-  if (typeof raw.input_tokens === "number" && typeof raw.output_tokens === "number") {
-    return {
-      inputTokens: raw.input_tokens,
-      outputTokens: raw.output_tokens,
-      ...(typeof raw.total_tokens === "number" ? { totalTokens: raw.total_tokens } : {}),
-      ...(typeof raw.input_tokens_details?.cached_tokens === "number"
-        ? {
-            cachedInputTokens: raw.input_tokens_details.cached_tokens,
-            cacheReadInputTokens: raw.input_tokens_details.cached_tokens,
-          }
-        : {}),
-      ...(typeof raw.input_tokens_details?.cache_write_tokens === "number"
-        ? { cacheCreationInputTokens: raw.input_tokens_details.cache_write_tokens }
-        : {}),
-      ...(typeof raw.input_tokens_details?.cache_write_1h_tokens === "number"
-        ? { cacheCreation1hInputTokens: raw.input_tokens_details.cache_write_1h_tokens }
-        : {}),
-      ...(typeof raw.output_tokens_details?.reasoning_tokens === "number"
-        ? { reasoningOutputTokens: raw.output_tokens_details.reasoning_tokens }
-        : {}),
-    };
-  }
-  if (typeof raw.prompt_tokens === "number" && typeof raw.completion_tokens === "number") {
-    return {
-      inputTokens: raw.prompt_tokens,
-      outputTokens: raw.completion_tokens,
-      ...(typeof raw.total_tokens === "number" ? { totalTokens: raw.total_tokens } : {}),
-      ...(typeof raw.prompt_tokens_details?.cached_tokens === "number"
-        ? {
-            cachedInputTokens: raw.prompt_tokens_details.cached_tokens,
-            cacheReadInputTokens: raw.prompt_tokens_details.cached_tokens,
-          }
-        : {}),
-      ...(typeof raw.prompt_tokens_details?.cache_write_tokens === "number"
-        ? { cacheCreationInputTokens: raw.prompt_tokens_details.cache_write_tokens }
-        : {}),
-      ...(typeof raw.completion_tokens_details?.reasoning_tokens === "number"
-        ? { reasoningOutputTokens: raw.completion_tokens_details.reasoning_tokens }
-        : {}),
-    };
-  }
-  return undefined;
-}
-
-/**
- * Mark a refusal this proxy synthesized locally. Sets origin to `synthetic` and a
- * distinct local reason so the request log cannot be read as an upstream overload.
- */
-// Typed by the two fields it writes rather than by the whole context: the durable-spend tracker
-// has to mark a row from a narrow view of it, and widening that view to the full context there
-// would pull the entire log shape into a module that touches two of its fields.
-export function markLocalRequestLogRefusal(
-  logCtx: Pick<RequestLogContext, "localTerminalReason" | "terminalSource">,
-  reason: string,
-): void {
-  logCtx.localTerminalReason = reason;
-  logCtx.terminalSource = "synthetic";
-}
 
 export function inspectResponseLogJson(logCtx: RequestLogContext, text: string): void {
   try {
@@ -1308,75 +1230,8 @@ export function inspectResponseLogSsePayloadParsed(
   }
 }
 
-/**
- * Capture the upstream error reason into the request log context. Codex/consumer surfaces only
- * see an HTTP-mapped error code (502 → upstream_server_error); the granular reason lives inside
- * a `response.failed` SSE payload's `error.message` (the adapter's redacted upstream message) or
- * a non-streaming JSON error body. We keep the FIRST non-empty reason (the original failure) and
- * run it through redactSecretString so secrets never reach /api/logs. Pure; safe on any text.
- */
-function captureUpstreamError(logCtx: RequestLogContext, text: string | null): void {
-  if (!text) return;
-  let parsed: unknown | undefined;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    /* retain the raw malformed payload for the bounded fallback below */
-  }
-  captureUpstreamErrorParsed(logCtx, text, parsed);
-}
 
-function captureUpstreamErrorParsed(
-  logCtx: RequestLogContext,
-  text: string,
-  parsed: unknown | undefined, untypedSse = false,
-): void {
-  if (parsed !== undefined && parsed !== null) {
-    const json = parsed as UpstreamErrorPayload;
-    if (!captureUpstreamTerminalDiagnostics(logCtx, json, untypedSse)) return;
-    const reason = json?.response?.incomplete_details?.reason;
-    if (json.type === "response.incomplete"
-      && logCtx.terminalIncompleteReason === undefined
-      && typeof reason === "string"
-      && reason.trim()) {
-      logCtx.terminalIncompleteReason = reason.trim();
-    }
-    if (logCtx.upstreamError) return;
-    const message = upstreamErrorMessageFromPayload(parsed);
-    if (typeof message === "string" && message.trim()) {
-      logCtx.upstreamError = guardedRowCopy(logCtx, message);
-      return;
-    }
-    // No human-readable error message: fall back to the structured incomplete reason emitted by
-    // the bridge on a stall-timeout or adapter EOF (response.incomplete). Maps the raw reason to a
-    // reader-facing label so a generic 502 in /api/logs explains WHY the turn ended, not just the
-    // mapped HTTP code.
-    if (typeof reason === "string" && reason.trim()) {
-      const incomplete = incompleteReasonDetail(reason.trim()); // A known reason also gets a closed row detail.
-      logCtx.upstreamError = guardedRowCopy(logCtx, incomplete.text);
-      if (incomplete.detail) logCtx.failureDetail = incomplete.detail;
-    }
-    return;
-  }
-  if (logCtx.upstreamError) return;
-  const trimmed = text.trim();
-  if (trimmed) {
-    logCtx.upstreamError = guardedRowCopy(logCtx, trimmed);
-  }
-}
 
-/** Map a terminal Responses error object to the HTTP status we record in /api/logs. */
-export function httpStatusFromTerminalError(error: {
-  type?: string;
-  code?: string | null;
-  message?: string;
-} | undefined): number {
-  return httpStatusFromClassifiedTerminalError(error);
-}
-
-export function httpStatusForTerminalStatus(status: ResponsesTerminalStatus): number {
-  return status === "completed" ? 200 : 502;
-}
 
 export function httpStatusForRequestLogTerminal(
   status: ResponsesTerminalStatus,
@@ -1578,6 +1433,19 @@ export function interceptFinalRequestLog(logCtx: RequestLogContext, onRequest: (
   finalRequestLogInterceptors.set(logCtx, onRequest);
 }
 
+/** Whether an outer owner already intercepts this context's final-log requests. */
+export function hasFinalRequestLogInterceptor(logCtx: RequestLogContext): boolean {
+  return finalRequestLogInterceptors.has(logCtx);
+}
+
+/** Remove an interceptor, only if it is still the one this owner installed. */
+export function releaseFinalRequestLogInterceptor(
+  logCtx: RequestLogContext,
+  onRequest: (status: number, meta?: FinalRequestLogMetaArg) => void,
+): void {
+  if (finalRequestLogInterceptors.get(logCtx) === onRequest) finalRequestLogInterceptors.delete(logCtx);
+}
+
 /** The outer owner's write: request-level status from the outer outcome, the physical attempt's from the inner one. */
 export function commitInterceptedFinalRequestLog(
   requestId: string, start: number, logCtx: RequestLogContext, status: number, meta: FinalRequestLogMetaArg | undefined,
@@ -1666,7 +1534,7 @@ function writeFinalRequestLog(
   logCtx.spendTracker?.settle(logCtx.usage);
   const existing = finalizedUsage(
     logCtx.providerAdapter ?? logCtx.provider,
-    logCtx.usage,
+    completeParsedAttemptCharge(logCtx.activeAttempt, logCtx.usage),
     logCtx.usageLogInputTokens,
     contextWindowForModel(logCtx.providerAdapter ?? logCtx.provider, logCtx.model),
     logCtx.localTerminalReason !== undefined,
@@ -1731,6 +1599,7 @@ function writeFinalRequestLog(
     cacheProvenance,
     ...(logCtx.cacheDiagnosticDraft ? { draft: logCtx.cacheDiagnosticDraft } : {}),
   });
+  finalizeSessionInspectorLog(logCtx, { isCombo, status: effectiveStatus, durationMs, usage: loggedUsage });
   // Provider cache affinity: this is the one seam every request passes exactly
   // once with its terminal status, the credential that ultimately served (the
   // entry id captured beside the account label at each stamp, rotations
@@ -1765,6 +1634,7 @@ function writeFinalRequestLog(
     ...(logCtx.diagnostics ? { diagnostics: logCtx.diagnostics } : {}),
     ...(isKnownInboundTransport(logCtx.inboundTransport) ? { inboundTransport: logCtx.inboundTransport } : {}),
     ...linkLogField(logCtx.link), ...requestBodyLogField(logCtx),
+    ...clientDeliveryField(logCtx.clientDelivery),
     ...(logCtx.localTerminalReason
       ? { localTerminalReason: sanitizeLogMetadataString(logCtx.localTerminalReason) }
       : {}),
@@ -1788,7 +1658,7 @@ function writeFinalRequestLog(
     ...(logCtx.configuredServiceTier ? { configuredServiceTier: logCtx.configuredServiceTier } : {}),
     ...(logCtx.configuredSpeedLabel ? { configuredSpeedLabel: logCtx.configuredSpeedLabel } : {}),
     ...(logCtx.modelSupportsServiceTier !== undefined ? { modelSupportsServiceTier: logCtx.modelSupportsServiceTier } : {}),
-    ...(logCtx.responseServiceTier ? { responseServiceTier: logCtx.responseServiceTier } : {}),
+    ...(logCtx.responseServiceTier ? { responseServiceTier: logCtx.responseServiceTier } : {}), ...inferenceProviderField(attempts?.length ? attempts.at(-1) : logCtx),
     ...((attempts?.at(-1)?.tierOutcome ?? logCtx.tierOutcome)
       ? { tierOutcome: attempts?.at(-1)?.tierOutcome ?? { ...logCtx.tierOutcome! } }
       : {}),
@@ -2015,6 +1885,7 @@ export function noteProviderAttemptSend(
     const completed = { ...attempt, recoveryKinds: [...attempt.recoveryKinds],
       ...(attempt.usage ? { usage: { ...attempt.usage } } : {}),
       ...(attempt.deliverySummary ? { deliverySummary: { ...attempt.deliverySummary } } : {}),
+      ...(attempt.wire ? { wire: { ...attempt.wire } } : {}),
       ...(attempt.tierOutcome ? { tierOutcome: { ...attempt.tierOutcome } } : {}) };
     const attempts = logCtx.attempts ??= [attempt];
     const index = attempts.indexOf(attempt);
@@ -2107,7 +1978,7 @@ export function finishRequestAttempt(
   finishAttemptDiagnostics(attempt, status);
   const finalized = finalizedUsage(
     attempt.adapter,
-    usage ?? attempt.usage,
+    completeParsedAttemptCharge(attempt, usage ?? attempt.usage),
     attempt.inputTokenEstimate,
     contextWindowForModel(attempt.adapter, attempt.model),
     attempt.locallyAnswered === true,

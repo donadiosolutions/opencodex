@@ -61,7 +61,7 @@ export async function deliverAdapterResponse(
   >,
   completionPolicy: Pick<ResponsesCompletionPolicy, "emptyCompletionGuardEnabled">,
   adapterExchange: Pick<AdapterExchange, "upstreamResponse" | "upstream" | "cleanupUpstreamAbort" | "localUpstream" | "thinkingSignatureRecovery" | "refetchThinkingSignature">,
-  continuationState: Pick<AdapterContinuations, "terminalGuardEnabled" | "observeContinuationResponse" | "fetchTerminalGuardContinuation" | "fetchGuardedEmptyCompletionRetry" | "isContinuationBodyStall">,
+  continuationState: Pick<AdapterContinuations, "terminalGuardEnabled" | "continuationSends" | "observeContinuationResponse" | "fetchTerminalGuardContinuation" | "fetchGuardedEmptyCompletionRetry" | "isContinuationBodyStall">,
 ): Promise<Response> {
   const { logCtx, options, config } = requestContext;
   const {
@@ -76,6 +76,7 @@ export async function deliverAdapterResponse(
   const replayAllowed = !isAutomaticReplayBlocked(upstreamResponse);
   const {
     terminalGuardEnabled,
+    continuationSends,
     fetchTerminalGuardContinuation,
     fetchGuardedEmptyCompletionRetry,
     isContinuationBodyStall,
@@ -210,9 +211,11 @@ export async function deliverAdapterResponse(
       ? guardTerminalEventStream({
           parsed,
           firstEvents: recoveredEvents,
+          inboundWire: options.inboundWire,
           adapterName: transportState.activeAdapter.name,
           maxAutoContinuations: 1,
           continuation: next => fetchTerminalGuardContinuation(next, undefined, !parsed.stream),
+          continuationSends,
           onHiddenUsage,
         })
       : recoveredEvents;
@@ -227,6 +230,7 @@ export async function deliverAdapterResponse(
           translatorBudget,
           firstEvents: eventStream,
           continuation: fetchTerminalGuardContinuation,
+          continuationSends,
         })
       : eventStream;
     // The empty-completion guard sits OUTSIDE the terminal guard: a completed
@@ -237,6 +241,7 @@ export async function deliverAdapterResponse(
       ? guardEmptyCompletionEventStream({
           firstEvents: advisorStream,
           continuation: () => fetchGuardedEmptyCompletionRetry(onHiddenUsage),
+          continuationSends,
           preserveRetryError: preserveEmptyCompletionRetryError,
           replayAllowed,
           clientReplayVeto: hasExplicitClientReplayVeto(upstreamResponse),
@@ -316,6 +321,7 @@ export async function deliverAdapterResponse(
         declaredToolNames,
         bareCustomToolNames,
         enforceDeclaredToolNames: options.inboundWire !== "chat" && options.inboundWire !== "anthropic",
+        comboAttempt: options.comboAttempt,
         terminalRefusalAsFailed: options.inboundWire !== "chat" && options.inboundWire !== "anthropic",
         escapeMemoryCitationTags: options.inboundWire !== "chat" && options.inboundWire !== "anthropic",
         toolParameterSchemas,
@@ -374,9 +380,12 @@ export async function deliverAdapterResponse(
         for await (const event of guardTerminalEventStream({
           parsed,
           firstEvents: (async function* () { yield* recoveredEvents; })(),
+          inboundWire: options.inboundWire,
+          bufferedBudget: translatorBudget,
           adapterName: transportState.activeAdapter.name,
           maxAutoContinuations: 1,
           continuation: next => fetchTerminalGuardContinuation(next, undefined, !parsed.stream),
+          continuationSends,
           onHiddenUsage,
         })) guardedEvents.push(event);
       } else {
@@ -390,6 +399,7 @@ export async function deliverAdapterResponse(
           translatorBudget,
           firstEvents: (async function* () { yield* guardedEvents; })(),
           continuation: fetchTerminalGuardContinuation,
+          continuationSends,
         })) advisorEvents.push(event);
         guardedEvents = advisorEvents;
       }
@@ -398,6 +408,7 @@ export async function deliverAdapterResponse(
         for await (const event of guardEmptyCompletionEventStream({
           firstEvents: (async function* () { yield* guardedEvents; })(),
           continuation: () => fetchGuardedEmptyCompletionRetry(onHiddenUsage),
+          continuationSends,
           preserveRetryError: preserveEmptyCompletionRetryError,
           replayAllowed,
           clientReplayVeto: hasExplicitClientReplayVeto(upstreamResponse),
@@ -434,6 +445,7 @@ export async function deliverAdapterResponse(
       declaredToolNames,
       bareCustomToolNames,
       enforceDeclaredToolNames: options.inboundWire !== "chat" && options.inboundWire !== "anthropic",
+      comboAttempt: options.comboAttempt,
       escapeMemoryCitationTags: options.inboundWire !== "chat" && options.inboundWire !== "anthropic",
       toolParameterSchemas,
       freeformToolNames,

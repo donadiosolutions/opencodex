@@ -793,16 +793,16 @@ describe("handleResponses Codex WS relay selection", () => {
       ws.emit("message", { data: '{"type":"response.created","response":{"id":"ordinary-error"}}' });
       ws.emit("message", { data: '{"type":"error","error":{"code":"server_error","message":"fixture refusal"}}' });
     });
+    takeSpendHome();
     const ctx: RequestLogContext = { model: "", provider: "" };
     const response = await handleResponses(request(), forwardConfig(), ctx, { codexWsRuntimeIdentity: BOUNDED_WS_RUNTIME });
     const text = await response.text();
-    expect(response.status).toBe(200);
+    expect(response.status, text).toBe(200);
     expect(text).toContain('"type":"error"');
     expect(text).toContain('"type":"response.failed"');
     expect(ctx.diagnostics?.events.filter(event => ["upstream.error", "response.failed"].includes(event.type))
       .map(event => [event.type, event.source])).toEqual([["upstream.error", "upstream"], ["response.failed", "proxy"]]);
   });
-
   test("an HTTP fallback remains on the configured legacy tee path", async () => {
     installFake(ws => ws.close());
     globalThis.fetch = Object.assign(async () => new Response(
@@ -961,6 +961,7 @@ describe("codexWsUpstreamFetch", () => {
     ] as const) {
       installFake(ws => {
         ws.emit("open", {});
+        ws.emit("message", { data: '{"type":"response.created","response":{"id":"fixture-response"}}' });
         ws.emit("close", { code: 1006, reason });
       });
       const ctx: RequestLogContext = { provider: "test", model: "test",
@@ -986,11 +987,11 @@ describe("codexWsUpstreamFetch", () => {
       expect(ctx.diagnostics?.closedBy).toBeUndefined();
     }
   });
-
   test("stream failures expose fixed classifications without raw error or close text", async () => {
     for (const reason of ["upstream_close", "transport_error", "frame_overflow"] as const) {
       installFake(ws => {
         ws.emit("open", {});
+        ws.emit("message", { data: '{"type":"response.created","response":{"id":"fixture-response"}}' });
         if (reason === "upstream_close") ws.emit("close", { code: 1006, reason: "private close detail" });
         if (reason === "transport_error") ws.emit("error", { message: "private error detail" });
         if (reason === "frame_overflow") ws.emit("message", { data: "x".repeat(MAX_CODEX_WS_FRAME_BYTES + 1) });
@@ -1005,10 +1006,13 @@ describe("codexWsUpstreamFetch", () => {
       expect(JSON.stringify(failures)).not.toContain("private");
     }
   });
-
   test("request abort is observed exactly once and keeps the original abort error", async () => {
     const opened = Promise.withResolvers<void>();
-    installFake(ws => { ws.emit("open", {}); opened.resolve(); });
+    installFake(ws => {
+      ws.emit("open", {});
+      ws.emit("message", { data: '{"type":"response.created","response":{"id":"fixture-response"}}' });
+      opened.resolve();
+    });
     const controller = new AbortController();
     const failures: unknown[] = [];
     const pending = rawCodexWsUpstreamFetch(CODEX_URL, { ...streamingInit(), signal: controller.signal },
@@ -1021,7 +1025,6 @@ describe("codexWsUpstreamFetch", () => {
     await expect(response.text()).rejects.toThrow("private abort detail");
     expect(failures).toEqual([{ kind: "stream_failure", reason: "request_abort" }]);
   });
-
   test("diagnostics distinguish pre-open HTTP fallback from a sent WS policy error without usage", async () => {
     installFake(ws => ws.close());
     const ctx: RequestLogContext = { provider: "test", model: "test", activeAttempt: beginRequestAttempt(1, "test", "test", "openai-responses") };
@@ -1054,7 +1057,6 @@ describe("codexWsUpstreamFetch", () => {
     expect(wsCtx.activeAttempt?.sends?.length).toBe(1);
     expect(wsCtx.diagnostics?.usageReportedAt).toBeUndefined();
   });
-
   test("throwing WS diagnostic observers cannot trigger fallback or alter client frames", async () => {
     installFake(ws => {
       ws.emit("open", {});
@@ -1093,7 +1095,6 @@ describe("codexWsUpstreamFetch", () => {
     expect(frames[0].client_metadata).toEqual({ ws_request_header_x_openai_internal_codex_responses_lite: "true" });
     expect(seenHeaders[0]["x-codex-routing-hint"]).toBe("model=gpt-5.5;tier=priority");
   });
-
   test("projects canonical WS prelude into the HTTP response before committing headers", async () => {
     installFake(ws => {
       ws.emit("open", {});
@@ -1125,7 +1126,6 @@ describe("codexWsUpstreamFetch", () => {
     expect(text).toContain("response.completed");
     expect(text).not.toContain("must-not-leak");
   });
-
   test("passes the selected proxy without changing handshake headers", async () => {
     process.env.HTTPS_PROXY = "http://proxy.example:8080";
     installFake(ws => {
@@ -1287,13 +1287,16 @@ describe("codexWsUpstreamFetch", () => {
       expect(isCodexWsQuotaObservedResponse(response)).toBe(false);
       expect(await response.json()).toEqual({ error: refusal.error });
     });
-
     test.each([400, 401, 402, 403, 404, 408, 499])("preserves a precommit HTTP %i refusal", async status_code => {
       const response = await receive({ ...refusal, status_code });
       expect(response.status).toBe(status_code);
       expect(await response.json()).toEqual({ error: refusal.error });
     });
-
+    test("preserves a strong-session 403 from the WebSocket prelude", async () => {
+      const error = { code: "daybreak_red_strong_session_required" }; const response = await receive({ type: "error", status_code: 403, error });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error });
+    });
     test.each([
       { status_code: undefined }, { status_code: null }, { status_code: "429" }, { status_code: true },
       { status_code: 429.5 }, { status_code: 399 }, { status_code: 500 }, { status_code: 502 },
@@ -1308,7 +1311,6 @@ describe("codexWsUpstreamFetch", () => {
       expect(isCodexWsUpstreamResponse(response)).toBe(true);
       expect(await response.text()).toContain("event: error\ndata: ");
     });
-
     test.each([undefined, null, {}])("handles an optional error object: %j", async error => {
       const response = await receive({ ...refusal, error, headers: null });
       expect(response.status).toBe(429);
@@ -1316,7 +1318,6 @@ describe("codexWsUpstreamFetch", () => {
         type: "upstream_error", message: "Upstream rejected the request",
       } });
     });
-
     test("drops injection, credentials, framing and connection-nominated metadata", async () => {
       const forbidden = ["Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie", "Content-Length",
         "Content-Encoding", "Transfer-Encoding", "Keep-Alive", "Proxy-Connection", "TE", "Trailer", "Upgrade",
@@ -1343,7 +1344,6 @@ describe("codexWsUpstreamFetch", () => {
       });
       expect(await response.json()).toEqual({ error });
     });
-
     test("merges prelude quota with refusal updates without replaying the observer", async () => {
       const observations: string[] = [];
       const response = await receive({ ...refusal, headers: { "x-codex-primary-used-percent": 100 } }, [

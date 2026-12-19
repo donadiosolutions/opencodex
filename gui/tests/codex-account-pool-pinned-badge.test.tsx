@@ -169,11 +169,12 @@ test("account entitlement pills follow Pause on their own main and pool cards", 
     ["pool@example.test", ["daybreak-red"]],
     ["none@example.test", []],
   ] as const) {
-    const head = cardFor(email).querySelector(".card-head")!;
-    const pause = head.querySelector("button.codex-auth-action-btn")!;
-    const pills = [...head.querySelectorAll(".codex-entitlement-badge")];
+    const card = cardFor(email);
+    const pause = card.querySelector(`button[aria-label="${en["codexAuth.pause"]}"]`);
+    const pills = [...card.querySelectorAll(".codex-entitlement-badge")];
+    expect(pause).not.toBeNull();
     expect(pills.map(pill => pill.textContent)).toEqual([...expected]);
-    if (expected.length) expect(pause.nextElementSibling).toBe(pills[0]);
+    if (expected.length) expect(pause?.nextElementSibling).toBe(pills[0]);
   }
 });
 

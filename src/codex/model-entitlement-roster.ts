@@ -57,6 +57,7 @@ export function parseAccountModels(text: string): {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
       const row = entry as Record<string, unknown>;
       if (typeof row.slug !== "string" || row.supported_in_api !== true || row.visibility === "hide") return [];
+      // Routing accepts either upstream tier signal. Catalog display requires the full bounded descriptor.
       if ((Array.isArray(row.service_tiers) && row.service_tiers.some(tier => tier?.id === "ultrafast"))
         || (Array.isArray(row.additional_speed_tiers) && row.additional_speed_tiers.includes("ultrafast"))) {
         ultraFastModels.add(row.slug);

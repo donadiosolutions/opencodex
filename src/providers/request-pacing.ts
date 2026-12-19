@@ -148,6 +148,11 @@ export interface ProviderRequestSlot {
    * closed) and re-acquire with concurrency, so the cap keeps counting its follow-ups.
    */
   readonly released: boolean;
+  /**
+   * Milliseconds this slot waited in the provider's pacing queue before it was granted (#9434).
+   * Absent on the inert slot an unpaced provider gets, which never queues.
+   */
+  readonly queuedMs?: number;
   /** Idempotent. Safe to call from body completion, cancellation, and error paths alike. */
   release(): void;
 }
@@ -292,6 +297,7 @@ function makeProviderRequestSlot(
   providerName: string,
   state: ProviderPacer,
   waiter: Waiter,
+  startedAt: number,
 ): BodyTrackableProviderRequestSlot {
   let released = false;
   let bodyTracked = false;
@@ -299,6 +305,7 @@ function makeProviderRequestSlot(
   const slot: BodyTrackableProviderRequestSlot = {
     providerName,
     leased,
+    queuedMs: Math.max(0, startedAt - waiter.queuedAt),
     get bodyTracked() {
       return bodyTracked;
     },
@@ -433,7 +440,7 @@ function runQueue(providerName: string, state: ProviderPacer): void {
     state.modelInFlight.set(waiter.modelId, (state.modelInFlight.get(waiter.modelId) ?? 0) + 1);
   }
   observePacing(waiter, "admitted");
-  waiter.resolve(makeProviderRequestSlot(providerName, state, waiter));
+  waiter.resolve(makeProviderRequestSlot(providerName, state, waiter, startedAt));
   runtime.enqueueMicrotask(() => runQueue(providerName, state));
 }
 

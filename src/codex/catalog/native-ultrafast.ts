@@ -1,3 +1,6 @@
+import type { OcxConfig } from "../../types";
+import { codexAccountNamespaceEntries } from "../account-namespaces";
+import { cachedCodexUltraFastModelsByAccount } from "../model-entitlements";
 import type { RawEntry } from "./parsing";
 import { trustedAccountBoundNativeCatalogSlug } from "./account-models";
 import { NATIVE_GPT6_ASTRA_MODEL, NATIVE_GPT61_SOL_MODEL, NATIVE_GPT62_ASTRA_MODEL, NATIVE_GPT62_SOL_MODEL } from "./native-models";
@@ -105,4 +108,20 @@ export function applyNativeUltraFastTier(entry: RawEntry, enabled: boolean): voi
     if (kept.length > 0) entry.additional_speed_tiers = kept;
     else delete entry.additional_speed_tiers;
   }
+}
+
+/** Capture display-only roster evidence by public selector for a catalog generation. */
+export function observedUltraFastModelsBySelector(config: OcxConfig): ReadonlyMap<string, readonly string[]> {
+  const observed = cachedCodexUltraFastModelsByAccount(config);
+  return new Map(codexAccountNamespaceEntries(config).flatMap(([selector, accountId]) => {
+    const models = observed.get(accountId);
+    return models === undefined ? [] : [[selector, models] as const];
+  }));
+}
+
+/** Interim account-qualified rows can use the matching account's cached grant. */
+export function nativeUltraFastTierEnabled(entry: RawEntry, enabled: boolean, observed: ReadonlyMap<string, readonly string[]>): boolean {
+  const model = trustedAccountBoundNativeCatalogSlug(entry);
+  if (!enabled || model === undefined || typeof entry.slug !== "string") return false;
+  return observed.get(entry.slug.slice(0, entry.slug.indexOf("/")))?.includes(model) === true;
 }

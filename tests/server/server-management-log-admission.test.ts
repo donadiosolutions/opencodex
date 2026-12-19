@@ -7,7 +7,7 @@ import { resetContextRelayActivationForTests } from "../../src/codex/context-com
 import { startServer } from "../../src/server";
 import { initializeManagementAuthState } from "../../src/server/management-auth";
 import {
-  resetHardenedStateForTests, setIcaclsRunnerForTests, setPlatformForTests,
+  resetHardenedStateForTests, setAsyncIcaclsRunnerForTests, setIcaclsRunnerForTests, setPlatformForTests,
 } from "../../src/lib/windows-secret-acl";
 import { setSystemRestartIoForTests } from "../../src/server/management/system-restart";
 import { drainAndRemoveFixtureRoots } from "../helpers/fixture-teardown";
@@ -27,6 +27,7 @@ beforeEach(() => {
   resetContextRelayActivationForTests();
   process.env.OPENCODEX_API_AUTH_TOKEN = "data-secret";
   process.env.OPENCODEX_ADMIN_AUTH_TOKEN = "admin-secret";
+  setAsyncIcaclsRunnerForTests(async () => ({ success: true, exitCode: 0, timedOut: false, stdout: "" }));
 });
 
 afterEach(async () => {
@@ -40,6 +41,7 @@ afterEach(async () => {
       else process.env.CODEX_HOME = previousCodexHome;
       setSystemRestartIoForTests();
       setIcaclsRunnerForTests(null);
+      setAsyncIcaclsRunnerForTests(null);
       setPlatformForTests(null);
       resetHardenedStateForTests();
       if (previousHome === undefined) delete process.env.OPENCODEX_HOME;
@@ -73,7 +75,7 @@ test("log cursors remain behind management admission and origin gates", async ()
     expect(initial.status).toBe(200);
     const body = await initial.json() as { cursor: string };
     expect(typeof body.cursor).toBe("string");
-    for (const suffix of ["", `?cursor=${body.cursor}`, "?cursor=malformed"]) {
+    for (const suffix of ["", `?cursor=${body.cursor}`, "?cursor=malformed", "?view=summary", "/detail?requestId=missing", "/detail"]) {
       const url = new URL(`/api/logs${suffix}`, server.url);
       for (const credential of [undefined, "data-secret", "wrong-admin"]) {
         const response = await fetch(url, { headers: credential ? { "x-opencodex-api-key": credential } : {} });
@@ -85,7 +87,7 @@ test("log cursors remain behind management admission and origin gates", async ()
       await foreign.text();
       for (const headers of acceptedHeaders) {
         const allowed = await fetch(url, { headers });
-        expect(allowed.status).toBe(suffix.includes("malformed") ? 400 : 200);
+        expect(allowed.status).toBe(suffix.includes("malformed") || suffix === "/detail" ? 400 : suffix.startsWith("/detail?") ? 404 : 200);
         await allowed.text();
       }
     }
@@ -99,7 +101,7 @@ test("unavailable management authority rejects log cursors before parsing", asyn
   const server = startServer(0, { managementAuthState: { available: false, reason: "fixture unavailable" } });
   try {
     const legacy = Buffer.from(JSON.stringify({ v: 1, t: 1, id: "fixture" })).toString("base64url");
-    for (const suffix of ["", `?cursor=${legacy}`, "?cursor=malformed"]) {
+    for (const suffix of ["", `?cursor=${legacy}`, "?cursor=malformed", "?view=summary", "/detail?requestId=missing", "/detail"]) {
       const response = await fetch(new URL(`/api/logs${suffix}`, server.url), {
         headers: { "x-opencodex-api-key": "admin-secret" },
       });
