@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   CodexModelAvailabilityError,
   CodexPoolAuthenticationError,
@@ -66,7 +66,8 @@ describe("Codex model availability HTTP errors", () => {
           slug.startsWith("gpt-6.2") && !first ? ["standard"] : ["daybreak_blue"] },
       })) });
     }) as typeof fetch;
-    const options = { fetcher, clientVersion: resolveCodexEntitlementClientVersion() };
+    const hub = { runtimeRole: "hub", codexEntitlementClientVersion: "0.174.231" } as const;
+    const options = { fetcher, clientVersion: resolveCodexEntitlementClientVersion(null, undefined, { config: hub }) };
     expect(await resolveCredentialDaybreakModel(forwarded("fixture-daybreak-one"), undefined, options)).toBe("gpt-6.2-sol");
     expect(await resolveCredentialDaybreakModel(forwarded("fixture-daybreak-one"), "gpt-6-sol", options)).toBe("gpt-6-sol");
     expect(daybreakGrantStillCurrent(forwarded("fixture-daybreak-one"), "gpt-6-sol", undefined, Date.now(), options.clientVersion)).toBeTrue();
@@ -80,13 +81,19 @@ describe("Codex model availability HTTP errors", () => {
       outboundModelId: parsed.modelId, outboundDaybreakBlue: true,
     }) } as ProviderAdapter;
     const ctx = { kind: "main", accountId: null } as const;
-    bindCodexDaybreakWire(adapter, provider, DAYBREAK_BLUE_ALIAS, ctx, false);
+    bindCodexDaybreakWire(adapter, provider, DAYBREAK_BLUE_ALIAS, ctx, false, false, hub);
     const first = forwarded("fixture-daybreak-one");
-    const built = await adapter.buildRequest({ modelId: "gpt-6-sol", _rawBody: { model: "gpt-6-sol" } } as never, { headers: first } as never);
-    const guard = codexRequestDispatchGuard(built, ctx, {}, DAYBREAK_BLUE_ALIAS);
-    expect(() => guard?.finalCredentials?.(first)).not.toThrow();
-    expect(() => guard?.finalCredentials?.(forwarded("fixture-daybreak-two"))).toThrow(CodexDaybreakSelectionError);
-    expect(() => codexRequestDispatchGuard({ ...built }, ctx, {}, DAYBREAK_BLUE_ALIAS)?.(first)).toThrow(CodexDaybreakSelectionError);
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("expected the confirmed Hub roster in cache"); });
+    try {
+      const built = await adapter.buildRequest({ modelId: "gpt-6-sol", _rawBody: { model: "gpt-6-sol" } } as never, { headers: first } as never);
+      const guard = codexRequestDispatchGuard(built, ctx, {}, DAYBREAK_BLUE_ALIAS);
+      expect(() => guard?.finalCredentials?.(first)).not.toThrow();
+      expect(() => guard?.finalCredentials?.(forwarded("fixture-daybreak-two"))).toThrow(CodexDaybreakSelectionError);
+      expect(() => codexRequestDispatchGuard({ ...built }, ctx, {}, DAYBREAK_BLUE_ALIAS)?.(first)).toThrow(CodexDaybreakSelectionError);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
     // Neither credential's private Direct roster becomes a management dropdown.
     expect(cachedCodexDaybreakModelOptions({ providers: { openai: { disabled: true } } } as never)).toEqual([]);
   });

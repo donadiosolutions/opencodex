@@ -118,20 +118,13 @@ listing and caller-owned requests do not open native credentials to refresh that
 
 ## Config injection
 
-`ocx sync` removes reasoning efforts unsupported by the selected Codex runtime from the catalog.
-It reports a clamp when its runtime identity, removed efforts or affected models change; unchanged
-syncs preserve the diagnostic timestamp and do not repeat that notice. This compatibility
-projection does not require running `ocx doctor`. If a clamp clears and later returns, it is reported again.
+`ocx sync` removes reasoning efforts unsupported by the selected Codex runtime from the catalog. It reports a clamp when its runtime identity, removed efforts or affected models change; unchanged syncs preserve the diagnostic timestamp and do not repeat that notice. This compatibility projection does not require running `ocx doctor`. If a clamp clears and later returns, it is reported again.
 
-When OpenCodex detects Codex CLI 0.177.0 or later, sync keeps `persistent` on native models
-that offer it, such as GPT-6.3 Astra, even if `codex debug models --bundled` omits the model.
-If the CLI version is unknown, OpenCodex uses the bundled effort list when available.
-Select Persistent in Codex or set `model_reasoning_effort = "persistent"` for a supporting model.
+When OpenCodex detects Codex CLI 0.177.0 or later, sync keeps `persistent` on native models that offer it, such as GPT-6.3 Astra, even if `codex debug models --bundled` omits the model. If the CLI version is unknown, OpenCodex uses the bundled effort list when available. Select Persistent in Codex or set `model_reasoning_effort = "persistent"` for a supporting model.
 
-If an earlier sync removed Persistent from GPT-6.3 Astra, select a Codex runtime that supports
-it (including Codex CLI 0.177.0 or later) and run `ocx sync` again. OpenCodex restores the option
-when the native model still has its original time budget and the other reasoning levels are
-unchanged. Restart Codex Desktop if needed. Your default reasoning level stays the same.
+If an earlier sync removed Persistent from GPT-6.3 Astra, select a Codex runtime that supports it (including Codex CLI 0.177.0 or later) and run `ocx sync` again. OpenCodex restores the option when the native model has valid Persistent instructions and a time budget, and the other reasoning levels match the shipped model. Restart Codex Desktop if it still shows the old list. Your default reasoning level stays the same.
+
+For a routed model, add `"persistent"` to that model's `modelReasoningEfforts` provider setting to opt in. The model must match a native catalog row with Persistent metadata, Codex must be version 0.177.0 or later, and the provider must accept Codex's `"disabled"` wire effort. OpenCodex forwards `"disabled"` only for opted-in routes; other routes use their highest standard reasoning level instead.
 
 OpenCodex serializes its Codex configuration writes. On Windows, a file temporarily held open
 by another process gets a short, bounded retry. If access stays busy, retry the operation shortly;
@@ -557,7 +550,11 @@ $CODEX_HOME/opencodex-catalog.json
 $CODEX_HOME/models_cache.json
 ```
 
-On macOS, opencodex checks the Codex app’s bundled CLI in `/Applications/ChatGPT.app` and then `~/Applications/ChatGPT.app` after explicit selections, shims, PATH, established installs, and the runnable bare `codex` fallback, requires the bundle’s XML `Info.plist` identity to be `com.openai.codex`, and never automatically replaces a runnable persisted selection with an app candidate. When no Codex CLI is found at all, the catalog probe behind `ocx connect status` readiness also tries those bundled locations, so a Child whose only Codex is the app’s bundled CLI reports its reasoning levels instead of `unverified`; every execution still passes the checks below.
+On macOS, OpenCodex checks `/Applications/ChatGPT.app` and then `~/Applications/ChatGPT.app` after explicit selections, shims, PATH, established installs and the bare `codex` fallback. Discovery checks the bundle’s XML `Info.plist` for `com.openai.codex`. If discovery finds no CLI, the catalog probe for `ocx connect status` also tries the bundled locations. Each execution still passes the checks below.
+
+If a previously discovered standalone CLI is older than 0.177.0, OpenCodex can switch to the verified native executable inside `CodexCLI.app` at 0.177.0 or later so GPT-6.3 Astra retains Persistent. A manual pin or a valid `CODEX_CLI_PATH` takes priority. Run `ocx status` to check the selected version and `ocx sync` to refresh the catalog.
+
+When a client catalog cannot be read by the selected CLI, OpenCodex can switch even a manual pin to a newer installed CLI whose reported reasoning levels support that catalog. A valid `CODEX_CLI_PATH` remains authoritative; if no compatible newer CLI is found, the catalog is kept unchanged and the error explains how to proceed.
 
 Execution checks also recognize `Codex.app` and `ChatGPT.app` at any location, including relocated
 bundles, explicit `CODEX_CLI_PATH` or configured runtime commands, and symlink aliases. A recognized
@@ -795,10 +792,13 @@ separately opted-in `allowDevinInvalidArgument` case covers only those remaining
 only on an identified compaction request. The emergency attempt shares the original request's
 send budget and never starts a second recovery attempt.
 
-Native encrypted compaction is outside this recovery path: its original error is retained.
-There is no automatic local truncation mode. A response being accepted is not proof that a
-long conversation retained its goals; verify the next turn on the original model before
-treating an emergency summary as a recovered task.
+Native encrypted compaction is outside this recovery path: its original error is retained. A response being accepted is not
+proof that a long conversation retained its goals; verify the next turn on the original model before treating an emergency
+summary as a recovered task. With `"compactionOverflowShrink": true` (default off), a routed compaction that the provider rejects
+before any output with a classified context overflow (HTTP 400, 413, 422 or 5xx) is retried once on the same route and model with a smaller input, the remedy Codex applies to its own local
+compaction: oversized tool outputs keep their beginning and end, then the oldest model responses are left out whole, each with its reasoning, text, tool calls and their outputs,
+while user, developer and system messages, delegated sub-agent task inputs, earlier summaries and unknown items stay. The provider's
+"X tokens > Y" numbers set the target size when given, otherwise the target is half the input. Protected items can keep the retry above that target. Reasoning does not count toward the target and leaves only with its response, because whether the provider receives it depends on the route, so a history dominated by reasoning can still overflow on the retry. The retry shares the send budget and follows the same refusals as `compactionRecovery`, except the requirement to use a different model. A source reached through a cross-provider redirect is not shrunk. If nothing can be shortened, a configured `compactionRecovery` model is tried as before. If the shortened retry fails or overflows again, the original failure is returned and the emergency model is not tried. A terminal replay refusal from the retry is returned with its retry directive instead, as with `compactionRecovery`. The recovered summary notes that history was shortened.
 
 ### Authless Codex Desktop (opt-in)
 
@@ -1395,6 +1395,9 @@ If prerequisites are missing, observation stays off and the model proxy continue
 Saving this preference does not start or stop the current service. Use its separate service
 controls for immediate changes. If a save cannot be confirmed, refresh its status before retrying.
 
+To keep Send open while the ChatGPT account is exhausted and another provider is available, see
+[Codex Desktop routed mode](/guides/codex-desktop-routed-mode/).
+
 A running service does not establish that Codex is connected through it. A normal app launch or
 an app updater can omit the managed connection argument. Save drafts, close Codex, then use
 **Open Codex** in this panel to restore that connection. This control never closes the app for you.
@@ -1528,7 +1531,7 @@ Catalog sync makes the selected sub-agent models available to Codex; see [Codex 
 
 ## Codex account warmup
 
-When a ChatGPT account is added or reauthenticated, OpenCodex normally verifies it before saving with a small streaming request to the Codex Responses backend. It waits for `response.completed`, defaults to `gpt-5.6-luna`, and retries with `gpt-5.5` on HTTP 400 or HTTP 404. Public errors contain fixed failure categories rather than raw upstream response bodies.
+When a ChatGPT account is added or reauthenticated, OpenCodex normally verifies it before saving with a small streaming request to the Codex Responses backend. It waits for `response.completed`, defaults to `gpt-5.6-luna`, and retries with `gpt-5.5` and then `gpt-6-luna` on HTTP 400 or HTTP 404. Public errors contain fixed failure categories rather than raw upstream response bodies.
 
 An HTTP 429 from an attempted warmup is reported as `codex_warmup_rate_limited`. Retry after the temporary restriction clears or the usage limit resets; signing in again does not reset these limits. A failed attempted warmup does not add a new account or replace existing credentials. This differs from quota-confirmed deferred registration below, which can save a restricted account without a model request. HTTP 401/403 failures retain the authentication guidance.
 
@@ -1742,7 +1745,6 @@ HTTP fallback, noncanonical gateways, public API-key routes, translated models, 
 
 The implementation has synthetic protocol and regression coverage, not live Astra/client certification. Keep the option disabled for production work until your client/model path has been verified. Set `codexNativeSteering` to `false` and restart to restore the existing single-response relay; no account or conversation files need to be deleted.
 
-
 ### Steering confirmation deadlines and retained context
 
 Each submitted steer has a fixed 90-second acknowledgement window. Other output and additional steers do not extend it. Once accepted, the input remains queued while the current response reaches a safe boundary; ordinary stream-idle checks still apply. After the response ends, the successor must begin within 90 seconds. A request for tool results or approval allows 30 minutes from the first such notification. Repeated notices do not renew this wait. Submitting saved results starts a new 90-second successor window, including local pacing/auth checks. Missing acknowledgements remain subject to their earlier individual deadlines.
@@ -1834,7 +1836,6 @@ of disappearing. The option stays off by default; synthetic transport tests are
 not live compatibility certification. Set `codexNativeInjection` to `false` and
 restart to roll back. No account or conversation files need to be removed.
 
-
 ### Rich tool results and explicit approvals after response completion
 
 With `codexNativeInjection` enabled, a client-sent `response.create` on the same
@@ -1870,7 +1871,6 @@ result remains available for a later explicit continuation. There is no automati
 conversion, retry, tool rerun or account/API switch. A single-agent steering turn
 can follow a completed multi-agent turn as a new explicit request using ordinary
 routing. Client support and backend entitlement still require live verification.
-
 
 ## Steering continuation settings
 

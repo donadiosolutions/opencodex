@@ -218,7 +218,7 @@ const referenceNote = "Reference entry only: no safe documented API integration 
 export const FREE_PROVIDER_DIRECTORY: readonly FreeDirectoryProvider[] = Object.values(FREE_PROVIDER_ACCESS_GROUPS)
   .flat()
   .filter((id, index, ids) => ids.indexOf(id) === index)
-  .map(id => {
+  .map<FreeDirectoryProvider>(id => {
     const accessGroups = (Object.entries(FREE_PROVIDER_ACCESS_GROUPS) as [ProviderAccessGroup, readonly string[]][])
       .filter(([, ids]) => ids.includes(id))
       .map(([group]) => group);
@@ -237,4 +237,17 @@ export const FREE_PROVIDER_DIRECTORY: readonly FreeDirectoryProvider[] = Object.
       ...(!override ? { note: referenceNote } : {}),
       ...override,
     } satisfies FreeDirectoryProvider;
+  })
+  .concat({
+    id: "modapi",
+    label: "ModAPI",
+    adapter: "openai-chat",
+    baseUrl: "",
+    authKind: "key",
+    accessGroups: [],
+    supportLevel: "reference",
+    verification: "unverified",
+    documentationUrl: "https://modapi.ai/docs/",
+    discovery: "unsupported",
+    liveModels: false,
   });

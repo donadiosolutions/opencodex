@@ -14,22 +14,26 @@ beforeEach(() => setUsageDetailNowForTests(USAGE_DETAIL_RETENTION_MS));
 afterEach(() => setUsageDetailNowForTests(undefined));
 
 describe("request log metadata", () => {
-  test.each(["unknown", "codex_cli", "claude_code"] as const)("direct ingress retains an immutable normalized %s row", client => {
+  test.each(["unknown", "codex_cli", "claude_code"] as const)("direct ingress snapshots a normalized %s row", client => {
     const previousHome = process.env.OPENCODEX_HOME;
     const home = mkdtempSync(join(tmpdir(), "ocx-valid-normalization-log-"));
     process.env.OPENCODEX_HOME = home;
     clearRequestLogsForTests();
     try {
-      const attempt = { ordinal: 1, provider: "openai", model: "model", adapter: "openai-chat",
-        status: 500, durationMs: 100, sendCount: 3, recoveryKinds: [], usageStatus: "unreported" as const,
-        liveOnlyMetadata: "retained" };
+      const normalizedAttempt = { ordinal: 1, provider: "openai", model: "model", adapter: "openai-chat",
+        status: 500, durationMs: 100, sendCount: 3, recoveryKinds: [], usageStatus: "unreported" as const };
+      const attempt = { ...normalizedAttempt, liveOnlyMetadata: "fixture" };
       const attempts = [attempt];
       const entry = Object.freeze(log({ client, attempts }));
       addRequestLog(entry);
-      expect(getRequestLogEntries()[0]).toBe(entry);
-      expect(getRequestLogEntries()[0]!.client).toBe(client);
-      expect(getRequestLogEntries()[0]!.attempts).toBe(attempts);
-      expect(getRequestLogEntries()[0]!.attempts![0]).toBe(attempt);
+
+      // Freezing the entry itself still leaves its attempt writable by the caller.
+      attempt.sendCount = 9;
+      attempts.length = 0;
+      const retained = getRequestLogEntries()[0]!;
+      expect(retained.client).toBe(client);
+      expect(retained.attempts).toEqual([normalizedAttempt]);
+      expect(retained.attemptNormalizationDropped).toBeUndefined();
     } finally {
       clearRequestLogsForTests();
       if (previousHome === undefined) delete process.env.OPENCODEX_HOME;
@@ -215,7 +219,7 @@ describe("request log metadata", () => {
     }
   });
 
-  for (const mixed of [false, true]) test(`direct ingress marks ${mixed ? "mixed" : "single partial"} attempts without changing the live roster`, () => {
+  for (const mixed of [false, true]) test(`direct ingress marks normalization loss for ${mixed ? "mixed" : "single partial"} attempts`, () => {
     const attempt = { ordinal: 1, provider: "openai", model: "model", adapter: "openai-chat",
       status: 500, durationMs: 100, sendCount: 3, recoveryKinds: [], usageStatus: "unreported",
       liveOnlyMetadata: "retained" } as const;
@@ -233,19 +237,15 @@ describe("request log metadata", () => {
       const liveEntry = getRequestLogEntries()[0]!;
       const persisted = readUsageEntries()[0]!;
       const hydratedEntry = requestLogEntryFromPersistedUsage(persisted);
-      expect(liveEntry.attempts).toBe(attempts);
-      attempts.forEach((item, index) => expect(liveEntry.attempts![index]).toBe(item));
-      expect(liveEntry.attempts).toEqual(attempts);
       const { liveOnlyMetadata: _, ...persistedAttempt } = attempt;
-      for (const row of [persisted, hydratedEntry]) {
+      for (const row of [liveEntry, persisted, hydratedEntry]) {
         expect(row.attempts).toEqual(mixed ? [persistedAttempt] : []);
         expect(row.attemptNormalizationDropped).toBe(true);
       }
       const live = requestLogDto(liveEntry);
       const hydrated = requestLogDto(hydratedEntry);
-      expect(live.attempts).toHaveLength(attempts.length);
-      expect(hydrated.attempts).toHaveLength(mixed ? 1 : 0);
       for (const row of [live, hydrated]) {
+        expect(row.attempts).toHaveLength(mixed ? 1 : 0);
         expect(row.attemptNormalizationDropped).toBe(true);
         expect(failureSummary(row, null, key => key).retries).toBeUndefined();
       }

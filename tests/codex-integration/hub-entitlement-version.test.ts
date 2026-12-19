@@ -16,6 +16,8 @@ import {
   type CodexEntitlementConfig,
   type CodexModelEntitlementCredentialSnapshot,
 } from "../../src/codex/model-entitlements";
+import { codexDaybreakModelOptionsResponse } from "../../src/server/management/provider-capability-config";
+import { daybreakAlias, daybreakBlueRow } from "../helpers/codex-daybreak-roster";
 import { installIsolatedCodexHome } from "../helpers/isolated-codex-home";
 
 const VERSION = "0.167.0";
@@ -150,4 +152,24 @@ test("exact-version pills still drop expired, replaced and unconfirmed evidence"
   });
   expect(cachedCodexAccountEntitlements(ACCOUNT, 320_002, VERSION)).toEqual([]);
   expect(cachedCodexAccountEntitlements(ACCOUNT, 320_002, "invalid")).toEqual([]);
+});
+
+test("the Hub Daybreak picker reads the configured roster version", async () => {
+  const now = Date.now();
+  await resolveCodexModelEntitlements(config, {
+    credentials: [credential()], clientVersion: GATED_MODEL_CLIENT_VERSION_FLOOR, now,
+    fetcher: (async () => roster(false)) as typeof fetch,
+  });
+  await resolveCodexModelEntitlements(config, {
+    credentials: [credential()], now,
+    fetcher: (async () => Response.json({ models: [{ slug: daybreakAlias }, daybreakBlueRow].map(row => ({
+      ...row, supported_in_api: true, visibility: "list",
+    })) })) as typeof fetch,
+  });
+  const hub = {
+    ...config,
+    codexPool: { poolOnly: true },
+    providers: { openai: { adapter: "openai-responses", authMode: "forward", baseUrl: "https://chatgpt.com/backend-api/codex" } },
+  } as const;
+  expect(await codexDaybreakModelOptionsResponse(hub)).toEqual({ models: [daybreakBlueRow.slug] });
 });

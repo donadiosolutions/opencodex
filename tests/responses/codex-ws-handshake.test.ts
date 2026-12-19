@@ -1,3 +1,4 @@
+import { CodexWsMetadata } from "../../src/server/responses/codex-ws-metadata";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { IncrementalPlan } from "../../src/server/responses/codex-ws-incremental";
 import { readCodexWsAdvertisedMessageLimit } from "../../src/server/responses/codex-ws-metadata";
@@ -569,5 +570,14 @@ test("the public upstream entry checks dispatch once before dialing and sends no
     expect({ fallbacks, dispatches, physical }).toEqual({ fallbacks: 1, dispatches: 1, physical: 0 });
   } finally {
     globalThis.WebSocket = realWebSocket;
+  }
+});
+
+
+test("native rate-limit metadata preserves known plan labels only", () => {
+  for (const plan of ["prolite", "promax", "team", "unknown"]) {
+    const frame = JSON.parse(new CodexWsMetadata().consume({ type: "codex.rate_limits", plan_type: plan }, 100)!);
+    if (plan === "unknown") expect(frame).not.toHaveProperty("plan_type");
+    else expect(frame.plan_type).toBe(plan);
   }
 });

@@ -22,7 +22,10 @@ export async function codexDaybreakModelOptionsResponse(config: OcxConfig): Prom
   let refresh: Promise<void>;
   try {
     // Only the synchronous credential identity check needs this claim; refresh takes its own.
-    refresh = ensureCodexEntitlementFreshness(direct ? { codexAccounts: [] } : config, { excludeAccountIds: excluded });
+    const entitlementConfig = direct
+      ? { runtimeRole: config.runtimeRole, codexEntitlementClientVersion: config.codexEntitlementClientVersion, codexAccounts: [] }
+      : config;
+    refresh = ensureCodexEntitlementFreshness(entitlementConfig, { excludeAccountIds: excluded });
   } finally {
     lease?.release();
   }

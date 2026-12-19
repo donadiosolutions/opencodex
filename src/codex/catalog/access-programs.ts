@@ -12,6 +12,8 @@ import {
 import { OPENAI_API_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from "../../providers/openai-tiers";
 import type { CodexUltrafastTier } from "./ultrafast-tier";
 import { catalogModelSlug, type CatalogModel, type RawEntry } from "./parsing";
+import { applyNativeCompactionBudget } from "./native-compaction";
+import { NATIVE_ULTRAFAST_PROVENANCE_FIELD } from "./native-ultrafast";
 
 function applyBuiltInCapabilities(
   entry: RawEntry, slug: string, roster: NativeRosterCapabilities | undefined, limits: NativeContextLimits,
@@ -32,13 +34,12 @@ function applyBuiltInCapabilities(
   if (defaultWindow === undefined || maximum === undefined) return;
   const configured = nativeOpenAiConfiguredContextLimit(slug, limits);
   const window = Math.min(narrowNativeOpenAiContextWindow(defaultWindow, slug, limits) ?? defaultWindow, maximum);
-  const retained = incoming.context_window === window ? incoming.auto_compact_token_limit : undefined;
+  const retained = incoming.context_window === window ? incoming : undefined;
   const maxInputTokens = roster.max_context_window !== undefined ? maximum : fallback?.maxInputTokens;
-  const budget = clampAutoCompactTokenLimit(window, maxInputTokens, limits.modelAutoCompactTokenLimits?.[slug]);
+  const ceiling = clampAutoCompactTokenLimit(window, maxInputTokens);
   entry.context_window = window;
   entry.max_context_window = Math.min(configured ?? maximum, maximum);
-  entry.auto_compact_token_limit = typeof retained === "number" && Number.isSafeInteger(retained) && retained > 0
-    ? Math.min(retained, budget) : budget;
+  applyNativeCompactionBudget(entry, retained, window, ceiling, limits.modelAutoCompactTokenLimits?.[slug]);
 }
 
 function nativeRosterTarget(
@@ -61,8 +62,10 @@ function discoveredAccessPrograms(slug: string): RawEntry["available_access_prog
   if (!programs || typeof programs !== "object" || Array.isArray(programs)) return undefined;
   const record = programs as Record<string, unknown>;
   if (!Array.isArray(record.cyber) || record.cyber.some(item => typeof item !== "string")) return undefined;
-  return Object.fromEntries(Object.entries(record).filter(([, value]) =>
-    Array.isArray(value) && value.every(item => typeof item === "string"))) as Record<string, string[]>;
+  return Object.fromEntries(Object.entries(record).filter(([key, value]) =>
+    key === "daybreak_availability"
+      ? typeof value === "string" && ["available", "enrollment_required", "unavailable_for_model", "default"].includes(value)
+      : Array.isArray(value) && value.every(item => typeof item === "string")));
 }
 
 /**
@@ -144,6 +147,7 @@ export function applyNativeAccessPrograms(
 }
 
 function removeUltrafastTier(entry: RawEntry): void {
+  delete entry[NATIVE_ULTRAFAST_PROVENANCE_FIELD];
   const tiers = entry.service_tiers;
   if (Array.isArray(tiers)) {
     const retained = tiers.filter(tier => (
