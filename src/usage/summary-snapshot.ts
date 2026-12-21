@@ -19,6 +19,8 @@ export interface UsageRequestCounts {
 export interface UsageModelOverlap {
   models: ReadonlyArray<readonly [modelKey: string, requestFacts: number]>;
   count: number;
+  /** Earlier rollups derive measurement from status instead of an explicit bit. */
+  measuredFacts?: true;
 }
 
 export interface UsageModelAccumulator {
@@ -30,6 +32,8 @@ export interface UsageModelAccumulator {
   attemptCount: number;
   dayTotalTokens: number;
   summaryTotalTokens: number;
+  /** Absent when an earlier rollup omitted these attribution measurements. */
+  measurement?: { attempts: number; totalTokens: number };
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
@@ -135,8 +139,12 @@ export function decodeUsagePartition(partition: UsagePartitionSnapshot, ordinalO
     ...copy,
     apps: new Map(copy.apps ?? [["unclassified", { ...copy.totals }]]),
     models: new Map(copy.models), providers: new Map(copy.providers), accounts: new Map(copy.accounts),
-    modelOverlaps: new Map(copy.modelOverlaps.map(overlap => [JSON.stringify(overlap.models), overlap])),
+    modelOverlaps: new Map(copy.modelOverlaps.map(overlap => [usageModelOverlapKey(overlap.models, overlap.measuredFacts), overlap])),
   };
+}
+
+export function usageModelOverlapKey(models: UsageModelOverlap["models"], measuredFacts?: true): string {
+  return (measuredFacts ? "measured:" : "") + JSON.stringify(models);
 }
 
 const number = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -157,7 +165,12 @@ const requestCounts = (value: unknown) => object(value, numeric("requests measur
 const model = (value: unknown) => object(value, {
   provider: text, model: text, cacheObserved: value => typeof value === "boolean", requestCounts,
   ...numeric("firstSeen attemptCount dayTotalTokens summaryTotalTokens inputTokens outputTokens cacheReadInputTokens cacheCreationInputTokens cacheObservedInputTokens throughputOutputTokens throughputDurationMs throughputSamples"),
-}, { resolvedModel: text, hasUnresolvedRequestedModel: value => value === true, estimatedCostUsd: number });
+}, {
+  resolvedModel: text,
+  hasUnresolvedRequestedModel: value => value === true,
+  estimatedCostUsd: number,
+  measurement: value => object(value, { attempts: integer, totalTokens: number }),
+});
 const account = (value: unknown) => object(value, {
   accountLogLabel: text, ambiguous: value => typeof value === "boolean",
   ...numeric("firstSeen requests attemptCount measuredAttempts reportedAttempts estimatedAttempts unmeteredAttempts inputTokens outputTokens cacheReadInputTokens cacheCreationInputTokens reasoningOutputTokens totalTokens pricedAttempts unpricedAttempts"),
@@ -168,10 +181,11 @@ function pairs(value: unknown, validate: Validator): boolean {
   return value.every(pair => Array.isArray(pair) && pair.length === 2 && text(pair[0])
     && !keys.has(pair[0]) && !!keys.add(pair[0]) && validate(pair[1]));
 }
-const overlap = (value: unknown) => object(value, {
+const overlap = (valueForOverlap: unknown) => object(valueForOverlap, {
   count: integer,
-  models: value => pairs(value, facts => integer(facts) && facts > 0 && facts < 64),
-});
+  models: value => pairs(value, facts => integer(facts) && facts > 0
+    && facts < ((valueForOverlap as UsageModelOverlap).measuredFacts ? 128 : 64)),
+}, { measuredFacts: value => value === true });
 function validAppKey(key: string): boolean {
   const identity = usageAppFromKey(key);
   if (!USAGE_APPS.includes(identity.client) || usageAppKey(identity) !== key) return false;

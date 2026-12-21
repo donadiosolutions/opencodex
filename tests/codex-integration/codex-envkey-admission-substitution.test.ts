@@ -72,6 +72,7 @@ async function startSettledFixtureServer(): Promise<ReturnType<typeof startServe
 let ocxHome = "";
 let codexHome = "";
 let upstreamAuth: Array<string | null> = [];
+let upstreamHeaders: Headers[] = [];
 
 const ADMISSION_SECRET = "ocx_data_envkeysecret";
 
@@ -119,12 +120,14 @@ beforeEach(() => {
   resetDebugSettingsForTests();
   resetDebugLogBufferForTests();
   upstreamAuth = [];
+  upstreamHeaders = [];
   globalThis.fetch = (async (input, init) => {
     const raw = input instanceof Request ? input.url : String(input);
     const url = new URL(raw);
     if (url.hostname === "chatgpt.com" || url.hostname === "api.openai.com") {
       const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
       upstreamAuth.push(headers.get("authorization"));
+      upstreamHeaders.push(headers);
       return Response.json({ id: "resp_1686", object: "response", status: "completed", output: [] });
     }
     return originalFetch(input, init);
@@ -155,11 +158,11 @@ async function postResponses(url: string | URL, authorization: string): Promise<
   });
 }
 
-async function postCompact(url: string | URL, authorization: string): Promise<Response> {
+async function postCompact(url: string | URL, authorization: string, model = "gpt-5.5"): Promise<Response> {
   return originalFetch(new URL("/v1/responses/compact", url), {
     method: "POST",
     headers: { "content-type": "application/json", authorization },
-    body: JSON.stringify({ model: "gpt-5.5", input: [] }),
+    body: JSON.stringify({ model, input: [] }),
   });
 }
 
@@ -225,6 +228,30 @@ describe("#1686 env_key bearer admission reaches Direct with substitution", () =
       expect(body.error?.type).toBe("authentication_error");
       expect(body.error?.message).toBe("No usable Codex main credential to serve this request");
       expect(upstreamAuth).toHaveLength(0);
+    } finally {
+      await server.stop(true);
+    }
+  });
+
+  test("compact main substitution keeps selection-owned headers on a named canonical route", async () => {
+    const config = directConfig();
+    config.providers.custom = {
+      adapter: "openai-responses",
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+      authMode: "forward",
+      headers: { "openai-beta": "configured-beta", "x-compact-metadata": "fixture-metadata" },
+    };
+    saveConfig(config);
+    const stored = liveJwt();
+    writeStoredMain(stored);
+
+    const server = await startSettledFixtureServer();
+    try {
+      const response = await postCompact(server.url, `Bearer ${ADMISSION_SECRET}`, "custom/gpt-5.5");
+      expect(response.status).toBe(200);
+      expect(upstreamAuth).toEqual([`Bearer ${stored}`]);
+      expect(upstreamHeaders[0]?.get("openai-beta")).toBeNull();
+      expect(upstreamHeaders[0]?.get("x-compact-metadata")).toBe("fixture-metadata");
     } finally {
       await server.stop(true);
     }

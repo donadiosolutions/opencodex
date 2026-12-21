@@ -8,6 +8,7 @@ import type { OcxConfig } from "../types";
 import { buildCatalogEntries } from "../codex/catalog/build-entries";
 import { loadCatalogTemplate } from "../codex/catalog/bundled";
 import { applyNativeVisibility, nativeContextLimits } from "../codex/catalog/metadata";
+import { applyNativeUltraFastTier as applyGeneratedNativeUltraFastTier } from "../codex/catalog/native-ultrafast";
 import { readCatalog, readCodexCatalogPath, type CatalogModel } from "../codex/catalog/parsing";
 import { readNativeBaseline, retainedNativeSourcePriorities } from "../codex/catalog/native-priority";
 import { resolveMultiAgentMode, resolveMultiAgentModeByModel } from "../config/multi-agent-surface";
@@ -45,8 +46,11 @@ export function buildCodexModelList({
   const catalogNativeSlugs = accountSelectors.length > 0
     ? [...new Set([...availableAccountNativeSlugs, ...accountNativeSlugs])]
     : nativeSlugs;
+  const template = loadCatalogTemplate();
+  // Withdraw generated tiers before a fallback row clones the template under a different slug.
+  if (template) applyGeneratedNativeUltraFastTier(template, false);
   const entries = buildCatalogEntries(
-    loadCatalogTemplate(), catalogNativeSlugs, goOrdered, config.subagentModels,
+    template, catalogNativeSlugs, goOrdered, config.subagentModels,
     websocketsEnabled(config), maMode, exactComboSlugs, accountSelectors,
     suppressedBareNativeSlugs, new Set(), limits, accountNativeSlugs,
     accountNativeSlugsBySelector, config.keepNativeChatGptOnV1 === true, config.modelPickerOrder,

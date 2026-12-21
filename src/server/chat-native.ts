@@ -11,7 +11,7 @@ import { captureAccountAutoPauseAttempt, wasAccountAutoPaused } from "../oauth/a
 import { createPhysicalSendReporter } from "../lib/request-execution-budget";
 import { createInferenceSendBudget } from "./inference/context";
 import { observeAdvisorNativeReasoning } from "./inference/advisor-diagnostics";
-import { buildOpenAIChatPassthroughRequest, createOpenAIChatAdapter } from "../adapters/openai-chat";
+import { buildOpenAIChatPassthroughRequest, createOpenAIChatAdapter, stripBracketedModelSuffix } from "../adapters/openai-chat";
 import { affinityLaneFromRequest } from "./request-log-conversation";
 import type { AdapterRequest, ProviderAdapter } from "../adapters/base";
 import { isNativeChatRouteEligible } from "./chat-native-eligibility";
@@ -456,6 +456,10 @@ export async function runNativeChatAttempt(
       req.headers,
       clientPrincipalId,
     );
+    if (activeProvider.modelSuffixBracketStrip) {
+      const wireModel = stripBracketedModelSuffix(route.modelId);
+      if (wireModel !== route.modelId) logCtx.wireModel = wireModel;
+    }
     observeAdvisorNativeReasoning(req.headers, logCtx, request.body);
     recordSessionInspectorPayload(logCtx, {
       body: request.body,

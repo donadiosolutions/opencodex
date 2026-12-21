@@ -20,6 +20,7 @@
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { resolveProviderHeaderValue } from "../providers/provider-header-resolve";
 import { thoughtSignatureReplaySalt } from "./thought-signature-replay";
 import type {
   OcxProviderConfig,
@@ -91,6 +92,17 @@ interface OpaqueBlobRejectionEntry {
 export type ReasoningReplayOpaqueBlobRejection =
   | { mode: "blanket" }
   | { mode: "selective"; fingerprints: ReadonlySet<string> };
+
+/** Display-only bridge copies reduced to summaries during route binding, for this send only. */
+const displayOnlyReasoningCopies = new WeakSet<object>();
+
+export function rememberReasoningDisplayCopyForSend(record: object): void {
+  displayOnlyReasoningCopies.add(record);
+}
+
+export function wasReasoningDisplayCopyStrippedForSend(record: object): boolean {
+  return displayOnlyReasoningCopies.has(record);
+}
 
 const entries = new Map<string, CacheEntry>();
 const servingIdentities = new Map<string, ServingIdentityEntry>();
@@ -407,12 +419,17 @@ function processLocalIdentity(domain: string, material: string): string {
 }
 
 function credentialHeaderOverrides(headers: Record<string, string> | undefined): [string, string][] {
-  return Object.entries(headers ?? {})
-    .filter(([name, value]) => CREDENTIAL_HEADER_NAMES.has(name.trim().toLowerCase()) && nonEmpty(value))
-    .map(([name, value]) => [name.trim().toLowerCase(), value] as [string, string])
-    .sort(([leftName, leftValue], [rightName, rightValue]) => (
-      leftName.localeCompare(rightName) || leftValue.localeCompare(rightValue)
-    ));
+  const overrides: [string, string][] = [];
+  for (const [name, configured] of Object.entries(headers ?? {})) {
+    const normalized = name.trim().toLowerCase();
+    if (!CREDENTIAL_HEADER_NAMES.has(normalized)) continue;
+    // Match transport resolution without modifying the stored reference or retaining its value here.
+    const value = resolveProviderHeaderValue(configured)?.trim();
+    if (nonEmpty(value)) overrides.push([normalized, value]);
+  }
+  return overrides.sort(([leftName, leftValue], [rightName, rightValue]) => (
+    leftName.localeCompare(rightName) || leftValue.localeCompare(rightValue)
+  ));
 }
 
 /** Produce a non-reversible process-local identity for an exact upstream destination. */

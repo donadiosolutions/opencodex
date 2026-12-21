@@ -8,7 +8,7 @@ bounded product name (`clientName`) taken from the first header token; a token t
 redactor would mask, or one with a long mixed letters-and-digits run, is credential-shaped and is
 never kept as a name. HTTP request contexts in
 `src/server/index/` and the Responses WebSocket handshake carry that observational label through
-`src/server/request-log.ts` projection and `src/usage/log.ts` normalization. Older rows without
+`src/server/request-log.ts` projection and `src/usage/log-normalize.ts` normalization. Older rows without
 the field remain absent, while invalid present values become `unknown`. Combo child adoption
 cannot replace the inbound label. The label is caller-supplied evidence, not an authorization
 decision. Exact OpenViking `originator` values identify VLM, planner and VikingBot requests.
@@ -188,10 +188,12 @@ The projection is created 0600 through the shared private-SQLite path. It and it
 shared-memory sidecars are registered for uninstall when this module creates them, or, beside an
 existing file that classified as this projection, once they appear; a file at that path that is
 not this projection is never registered or modified. A passive management read opens an existing
-projection read-only, requires this projection's full table set rather than a coincidental meta
-table, and only uses it when it is current for the exact ledger revision; otherwise it streams,
-and it never creates, writes or registers anything. The passive read makes a single attempt and
-degrades to the streaming scan on any error; it does not retry. Only the active index read
+projection read-only and requires its full table set rather than a coincidental meta table.
+It validates the published prefix against the ledger and folds any unindexed suffix before
+publishing the report. Without a usable projection, it reuses a validated retained aggregate
+when possible and scans from that aggregate's byte boundary. If neither boundary is usable,
+it streams from the beginning. The passive read never creates, writes or registers the index.
+Only the active index read
 (`readUsageFilterCandidates`) retries contention on three short delays (85 ms, plus SQLite's
 250 ms busy timeout per attempt) before streaming, and runs a
 foreign or unsafe open and a rebuild-required read through three short delays before degrading.
