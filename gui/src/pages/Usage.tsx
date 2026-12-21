@@ -168,29 +168,29 @@ export default function Usage({ apiBase, connected = false, apiKeyId, topology =
   const { state } = resource;
   const data = resource.data ?? null;
 
+  const { days: usageDays, models, providers } = data ?? {};
   // The chart, the sparklines and the active-day count all read one series. Presets get a
   // stable zero-filled axis; a custom interval is exactly the civil dates the proxy returned.
   const bars = useMemo(() => {
-    const days = data?.days ?? [];
+    const days = usageDays ?? [];
     if (customWindow || range === "all") return days.toSorted((a, b) => a.date.localeCompare(b.date));
     return lastDays(days, range === "7d" ? 7 : 30);
-  }, [data?.days, customWindow, range]);
-  const activeDays = useMemo(() => (data?.days ?? []).filter(d => d.requests > 0).length, [data?.days]);
+  }, [usageDays, customWindow, range]);
+  const activeDays = useMemo(() => (usageDays ?? []).filter(d => d.requests > 0).length, [usageDays]);
   const filteredModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
-    const models = data?.models ?? [];
-    const sorted = models.toSorted((a, b) => b.totalTokens - a.totalTokens);
+    const sorted = (models ?? []).toSorted((a, b) => b.totalTokens - a.totalTokens);
     if (!q) return sorted.slice(0, 100);
     return sorted.filter(m =>
       m.model.toLowerCase().includes(q) ||
       m.provider.toLowerCase().includes(q) ||
       (m.resolvedModel ?? "").toLowerCase().includes(q),
     ).slice(0, 100);
-  }, [data?.models, modelQuery]);
+  }, [models, modelQuery]);
 
   const sortedProviders = useMemo(() =>
-    (data?.providers ?? []).toSorted((a, b) => b.totalTokens - a.totalTokens),
-    [data?.providers],
+    (providers ?? []).toSorted((a, b) => b.totalTokens - a.totalTokens),
+    [providers],
   );
 
   return (
