@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createAzureAdapter } from "../../src/adapters/azure";
 import { openAIChatTransport } from "../../src/adapters/openai-chat/wire";
+import { buildResponsesTransport } from "../../src/adapters/openai-responses/transport";
 import { buildAnthropicMessagesPassthroughRequest } from "../../src/adapters/anthropic/passthrough";
 import { resolveProviderHeaderValue, resolveProviderHeaders } from "../../src/providers/provider-header-resolve";
 import { resolveGithubCopilotTransport } from "../../src/providers/github-copilot-transport";
@@ -10,7 +11,10 @@ import { runWebSearch } from "../../src/web-search/executor";
 import { describeImage } from "../../src/vision/describe";
 import { resolveProviderTransport } from "../../src/providers/xai-transport";
 import { createOutboundCredentialMask } from "../../src/server/responses/terminal-error-redaction";
+import { bindRouteReasoningReplayScope } from "../../src/server/responses/core-replay";
+import { resetThoughtSignatureReplayForTests } from "../../src/responses/thought-signature-replay";
 import type { OcxParsedRequest, OcxProviderConfig } from "../../src/types";
+import { createTempHome } from "../helpers/temp-home";
 import { withTestTranslatorBudget } from "../helpers/translator-budget";
 
 const ENV_NAME = "OCX_TEST_PROVIDER_HEADER_ENV_REF";
@@ -63,6 +67,54 @@ describe("provider header environment references", () => {
     const configured = { missing: `$${ENV_NAME}`, literal: "$10.00" };
     expect(resolveProviderHeaders(configured)).toEqual({ literal: "$10.00" });
     expect(configured).toEqual({ missing: `$${ENV_NAME}`, literal: "$10.00" });
+  });
+
+  test.each(["Authorization", "X-API-Key"])("Responses binds replay ownership to the resolved %s credential", header => {
+    const home = createTempHome("ocx-header-identity-");
+    resetThoughtSignatureReplayForTests();
+    try {
+      const settings: OcxProviderConfig = {
+        adapter: "openai-responses", authMode: "key", baseUrl: "https://provider.example/v1", apiKey: "fixture-default",
+      };
+      const provider = { ...settings, headers: { [header]: `$${ENV_NAME}` } };
+      const bind = (next: OcxProviderConfig) => {
+        const request: OcxParsedRequest = {
+          ...parsed, _reasoningReplayScope: { clientThreadId: "fixture-thread" },
+        };
+        bindRouteReasoningReplayScope({
+          parsed: request, providerName: "fixture", provider: next, adapterName: "openai-responses",
+        });
+        const { credentialIdentity, credentialDurableIdentity } = request._reasoningReplayScope!.current!;
+        expect(credentialIdentity).toMatch(/^key:[a-f0-9]{64}$/);
+        expect(credentialDurableIdentity).toMatch(/^credential:[a-f0-9]{64}$/);
+        expect(request._nativeReasoningBoundOwner?.credential).toBe(credentialDurableIdentity);
+        return { credentialIdentity, credentialDurableIdentity };
+      };
+      const wire = (next: OcxProviderConfig) =>
+        new Headers(buildResponsesTransport(next, { headers: new Headers() }).headers);
+
+      process.env[ENV_NAME] = "  fixture-credential-a\t";
+      const first = bind(provider);
+      const wireValue = wire(provider).get(header)!;
+      expect(wireValue).toBe("fixture-credential-a");
+      expect(bind({ ...settings, headers: { [header]: wireValue } })).toEqual(first);
+
+      resetThoughtSignatureReplayForTests();
+      expect(bind(provider)).toEqual(first);
+      process.env[ENV_NAME] = "fixture-credential-b";
+      expect(wire(provider).get(header)).toBe("fixture-credential-b");
+      const rotated = bind(provider);
+      expect(rotated.credentialIdentity).not.toBe(first.credentialIdentity);
+      expect(rotated.credentialDurableIdentity).not.toBe(first.credentialDurableIdentity);
+
+      delete process.env[ENV_NAME];
+      expect(wire(provider).get(header)).toBe(header === "Authorization" ? "Bearer fixture-default" : null);
+      expect(bind(provider)).toEqual(bind(settings));
+      expect(provider.headers[header]).toBe(`$${ENV_NAME}`);
+    } finally {
+      resetThoughtSignatureReplayForTests();
+      home.remove();
+    }
   });
 
   test("resolves an OpenAI Chat authorization override without combining it with apiKey", () => {
