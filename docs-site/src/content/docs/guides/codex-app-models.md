@@ -189,6 +189,14 @@ could not determine the exposed set at all.
 [Codex Integration](/guides/codex-integration/) for config injection, catalog sync, shims, WebSocket
 fallback, and restore mechanics.
 
+### CLI selection for the shared catalog
+
+When the selected CLI cannot read a client catalog, OpenCodex can switch even a manual pin to a newer installed CLI whose reported reasoning levels support that catalog. Automatic recovery checks ownership of replacement installations and excludes shim records and candidates discovered only through `PATH`. An incompatible `CODEX_CLI_PATH` override or a failed recovery leaves the previous catalog and saved selection in place.
+
+Use an absolute path to a trusted CLI for `CODEX_CLI_PATH`. A compatible override can replace a different saved selection. OpenCodex checks which CLI would read the shared catalog without the override and refuses the change if that CLI is incompatible. A pin for the same command stays pinned.
+
+First-time Hub or Link enrollment leaves a compatible ordinary `PATH` choice alone. Connected sync can save an absolute discovery for future launches. If setup fails and the previous catalog is restored, OpenCodex also tries to restore its previous CLI selection. A subsequent manual selection takes precedence. Checking readiness alone leaves the selection unchanged.
+
 ## Native quota fallback limitation
 
 When the Codex app exhausts its native five-hour quota it can switch to a reserve
@@ -524,11 +532,10 @@ When no eligible account is available, the request fails before generation. Norm
 For routed rows, `ultraFastTier` retains independently supplied Ultra Fast tiers from the
 same exact persisted row; generated routed tiers are not treated as operator-supplied.
 For bare native `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra` and `gpt-6.2-sol` rows and their trusted account-bound clones,
-enabling `ultraFastTier` also generates a missing Ultrafast choice without changing the
-native default tier. For an account-bound row, a confirmed observed roster that lacks the model
-withdraws the generated Ultrafast choice; an unobserved roster leaves the switch-driven choice in place.
-Disabling it withdraws only native tier metadata tracked as generated;
-independently supplied or edited native tier descriptors are preserved.
+the generated catalog and live `/v1/models?client_version=…` list offer Ultrafast when
+`ultraFastTier` is enabled and an eligible account's authenticated roster grants the tier for
+that model. An account-qualified row uses only its matching account. The native default tier
+stays unchanged, and either disabling the setting or losing the grant removes the choice.
 
 [OpenAI's speed guide](https://learn.chatgpt.com/docs/agent-configuration/speed#ultrafast-mode) documents
 Ultrafast for GPT-6.2 Astra and Sol alongside GPT-6 Astra and GPT-6.1 Sol. API access and

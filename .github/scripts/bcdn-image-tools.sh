@@ -8,8 +8,8 @@ mkdir -p "$tool_dir"
 case "$kind" in
   bun)
     archive="$tool_dir/bun.zip"
-    curl -fsSL --retry 3 -o "$archive" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
-    printf '%s  %s\n' 'bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c' "$archive" | sha256sum -c -
+    curl -fsSL --retry 3 -o "$archive" https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
+    printf '%s  %s\n' 'a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e' "$archive" | sha256sum -c -
     unzip -q "$archive" 'bun-linux-x64/bun' -d "$tool_dir"
     install -m 0755 "$tool_dir/bun-linux-x64/bun" "$tool_dir/bun"
     printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"

@@ -73,11 +73,7 @@ import {
   stripCodexRuntimeProviderFields,
   type CodexAuthContext,
 } from "../../codex/auth-context";
-import {
-  forceRefreshMainAccountToken,
-  mainAccountTokenQuotaWriter,
-  type NativeMainRefreshDependencies,
-} from "../../codex/main-account";
+import type { NativeMainRefreshDependencies } from "../../codex/main-account";
 import {
   formatCodexProviderForLog,
   handOffThreadAffinityGeneration,
@@ -148,7 +144,8 @@ import { scrubOcxCompactionItems, stripCanonicalOnlyInputItems, stripCanonicalOn
 import { dropResponsesReasoningInputItems } from "../../adapters/openai-responses/reasoning";
 import { requiresPlaintextReasoningReplay } from "../../adapters/openai-responses/passthrough";
 import { destinationDecodesNativeCompactionBlob, isOpenAiOperatedResponsesDestination } from "../../providers/openai-tiers-destination";
-import { bindRouteReasoningReplayScope } from "./core-replay";
+import { applyNativeCompactReasoningReplay, compactReplayBodyHasReadableContinuation, NativeCompactContextUnavailableError } from "./core-replay";
+import { rememberVetoedReasoningCiphertextRejection } from "./core-opaque-recovery";
 import { commitReasoningReplayServingIdentity } from "../../responses/reasoning-replay-cache";
 import { rewriteRoutedCustomToolsForUpstream, RoutedCustomToolCompatError, validateFinalCustomToolCompatibility } from "../../responses/custom-tool-compat";
 import { findInvalidRetainedCompactionEnvelope, InvalidRetainedCompactionEnvelopeError } from "../../responses/retained-compaction";
@@ -196,12 +193,12 @@ import { codexAccountSelectionForTurn, registerTurn, trackStreamLifetime, unregi
 import type { AdmissionLease } from "../../lib/admission";
 import { redactSecretString } from "../../lib/redact";
 import { resolveConnectTimeoutMs } from "../../stall-timeout";
-import { bufferCompactResponseWithBytes, readCompactResponseBytes } from "./compact-response-body";
+import { bufferCompactResponseWithBytes, readCompactResponseBytes, redactBufferedCompactError } from "./compact-response-body";
 import { isLocalUpstream } from "../../lib/local-upstream";
 import { isRateLimitOrQuotaFailureMessage } from "../../lib/errors";
 import { isProxyError } from "../../lib/client-error-body";
 import { WORKFLOW_LOCAL_REFUSAL_HEADER } from "../../lib/workflow-budget";
-import { upstreamErrorCode } from "./context-overflow";
+import { jsonProviderContextOverflowResponse, upstreamErrorCode } from "./context-overflow";
 import { supportedLadderFor } from "../effort-policy";
 import {
   catalogModelSupportsServiceTier,
@@ -237,16 +234,18 @@ import {
   upstreamHostCircuitOpenResponse,
   usesCodexForwardPoolAuth,
 } from "./core";
-import { diagnosticTarget, fetchWithHeaderTimeout, providerFetch, safeHostLabel, safeOriginLabel, sendWithConnectionPolicy } from "./fetch-helpers";
+import { diagnosticTarget, fetchWithHeaderTimeout, physicalSendGuardInit, providerFetch, safeHostLabel, safeOriginLabel, sendWithConnectionPolicy } from "./fetch-helpers";
+import { createOutboundCredentialMask } from "./terminal-error-redaction";
 import { requestPacingOverloadResponse } from "./pacing-overload";
 import { codexPoolAccountEgressRoute, shouldRetryCodexPoolAccountQuota, shouldRetryCodexPoolAccountTransient } from "./core-codex-account";
-import { mapCodexAuthContextErrorToResponse, nativeMainRefreshFailureResponse } from "./codex-auth-error";
+import { mapCodexAuthContextErrorToResponse } from "./codex-auth-error";
 import { affinityLaneFromRequest, linkRequestSessionLane, reasoningReplayConversationIdFromResponsesRequest, sessionIdHeaderFromRequest, sessionLaneIdFromRequest } from "../request-log-conversation";
 import { recallComboForLane } from "./combo-session-recall";
 import { redactHostedImageDisplayPaths } from "../responses-hosted-image-display";
 import { warnEagerCodexToolCatalog } from "./codex-tool-catalog";
 import { compactHandoffRoute, forgetCompactHandoffRoute, rememberCompactHandoffRoute } from "./compact-handoff-route";
 import { runInTurnReplayIngress } from "../../lib/turn-replay-gate";
+import { applyConfiguredCompactHeaders, refreshNativeMainCompactContext } from "./compact-auth";
 
 export { bufferCompactResponse, COMPACT_RESPONSE_MAX_BYTES, compactResponseTooLargeError } from "./compact-response-body";
 export {
@@ -271,72 +270,6 @@ export interface HandleResponsesCompactOptions {
    * child then started over, so one compact could reach ten.
    */
   sendBudget?: RequestExecutionBudget;
-}
-
-async function refreshNativeMainCompactContext(args: {
-  req: Request;
-  config: OcxConfig;
-  modelId?: string;
-  admission?: DataPlaneAdmission;
-  authCtx: CodexAuthContext;
-  provider: OcxProviderConfig;
-  codexAccountMode?: CodexAccountMode;
-  substituteMainCredential: boolean;
-  options: HandleResponsesCompactOptions;
-}): Promise<
-  | { ok: true; authCtx: CodexAuthContext; provider: OcxProviderConfig; headers: Headers }
-  | { ok: false; response: Response }
-> {
-  const { req, config, authCtx, provider, codexAccountMode, substituteMainCredential, options } = args;
-  if (authCtx.kind !== "main-pool") {
-    return { ok: false, response: formatErrorResponse(401, "authentication_error", "No native main credential to refresh") };
-  }
-  try {
-    const refreshed = await forceRefreshMainAccountToken(authCtx.accessToken, {
-      signal: req.signal,
-      ...(options.nativeMainRefreshDependencies ?? {}),
-    });
-    if (!refreshed) {
-      return { ok: false, response: formatErrorResponse(401, "authentication_error", "Codex main account needs reauthentication") };
-    }
-    const refreshedAuthCtx: CodexAuthContext = {
-      ...authCtx,
-      accessToken: refreshed.accessToken,
-      chatgptAccountId: refreshed.chatgptAccountId,
-      mainQuotaWriter: mainAccountTokenQuotaWriter(refreshed) ?? authCtx.mainQuotaWriter,
-    };
-    const refreshedProvider = applyCodexAuthContextToProvider(
-      stripCodexRuntimeProviderFields(provider),
-      refreshedAuthCtx,
-      codexAccountMode,
-    );
-    const headers = new Headers({ "content-type": "application/json" });
-    const selected = await materializeCodexUpstreamAuthAsync(req.headers, refreshedAuthCtx, {
-      admission: args.admission,
-      config,
-      modelId: args.modelId,
-      substituteMainCredential,
-      signal: req.signal,
-      nativeMainRefreshDependencies: options.nativeMainRefreshDependencies,
-    });
-    for (const name of FORWARD_HEADERS) {
-      const value = selected.get(name);
-      if (value !== null) headers.set(name, value);
-    }
-    const override = (refreshedProvider as { _codexAccountOverride?: { accessToken: string; chatgptAccountId: string } })._codexAccountOverride;
-    if (override) {
-      headers.set("authorization", `Bearer ${override.accessToken}`);
-      headers.set("chatgpt-account-id", override.chatgptAccountId);
-    }
-    return { ok: true, authCtx: refreshedAuthCtx, provider: refreshedProvider, headers };
-  } catch (error) {
-    if (req.signal.aborted) {
-      return { ok: false, response: formatErrorResponse(499, "client_cancelled", "Client cancelled compact request") };
-    }
-    return { ok: false, response: mapCodexAuthContextErrorToResponse(error, {
-      now: Date.now(),
-    }) ?? nativeMainRefreshFailureResponse(error) };
-  }
 }
 
 /** See the core counterpart: only a dead grant is terminal (#2887). */
@@ -406,6 +339,7 @@ async function refreshPoolCompactContext(args: {
       codexAccountMode,
     );
     const headers = new Headers({ "content-type": "application/json" });
+    applyConfiguredCompactHeaders(headers, refreshedProvider);
     const selected = await materializeCodexUpstreamAuthAsync(req.headers, refreshedAuthCtx, {
       admission: args.admission,
       config,
@@ -491,6 +425,7 @@ async function resolveAlternateCompactContext(args: {
     if (authCtx.accountId === excludeAccountId) return null;
     const provider = applyCodexAuthContextToProvider(route.provider, authCtx, route.codexAccountMode);
     const headers = new Headers({ "content-type": "application/json" });
+    applyConfiguredCompactHeaders(headers, provider);
     const selected = headersForCodexAuthContext(req.headers, authCtx, config, selectedModelId, args.admission);
     for (const name of FORWARD_HEADERS) {
       const value = selected.get(name);
@@ -877,6 +812,7 @@ async function handleResponsesCompactInTurn(
         stampApiKeyAccountLabel(logCtx, route.providerName, compactProvider);
       }
     }
+    applyConfiguredCompactHeaders(headers, compactProvider, Boolean(compactAccountMode || customReserveForward));
     if (compactProvider.authMode !== "forward" && isProviderApiKeyPaused(compactProvider)) {
       return formatErrorResponse(403, "permission_error", new ProviderApiKeyPausedError().message);
     }
@@ -946,7 +882,8 @@ async function handleResponsesCompactInTurn(
       if (binding) applyAccountChangeConversationStateScrub({ body: compactBody, headers, bindingKey: binding.bindingKey, servingAccountId: binding.accountId, logCtx });
     }
     // Native v1 bypasses the adapter serializer. Bind the same replay provenance as ordinary
-    // turns, but leave canonical compact's established account-state handling unchanged.
+    // turns for custom gateway paths, while canonical compact's established account-state
+    // handling stays unchanged.
     const gatewayReplayParsed = gatewayTransport ? parseRequest(raw) : undefined;
     if (gatewayReplayParsed) {
       gatewayReplayParsed.modelId = route.modelId;
@@ -964,6 +901,9 @@ async function handleResponsesCompactInTurn(
         };
       }
     }
+    const nativeCompactAttempts = new WeakMap<Response, { outboundBody: string; parsed: OcxParsedRequest }>();
+    // Retry retention can wrap a response. Keep masks from the physical sends owned by this call.
+    const compactCredentialMasks: Array<(text: string) => string> = [];
     let compactUrl = gatewayTransport ? `${gatewayTransport.url.replace(/\/+$/, "")}/compact` : `${base}/responses/compact`;
     const compactTargetKey = `${route.providerName}|${route.modelId}|compact`;
     let actualCompactHostKey = upstreamHostHealthKey(
@@ -1092,27 +1032,30 @@ async function handleResponsesCompactInTurn(
         ? await compactDaybreakGuard(new Headers(wireHeaders), route.modelId, substituteMainCredential, sendAuthCtx, config, selectedModelId, admission)
         : isCanonicalOpenAiForwardProvider(sendProvider) ? createCodexAuthDispatchGuard(sendAuthCtx, config, selectedModelId, admission) : undefined;
       let requestedBlue = false;
+      let builtAttemptParsed: OcxParsedRequest | undefined;
+      let attemptForSend: { outboundBody: string; parsed: OcxParsedRequest } | undefined;
       const buildCompactSendBody = () => {
-        if (gatewayReplayParsed) bindRouteReasoningReplayScope({
-          parsed: gatewayReplayParsed, providerName: route.providerName, provider: sendProvider,
+        const replay = applyNativeCompactReasoningReplay({
+          replayParsed: gatewayReplayParsed, compactBody, providerName: route.providerName, provider: sendProvider,
           adapterName: sendProvider.adapter, codexAuthContext: sendAuthCtx, forwardHeaders: wireHeaders,
         });
+        const replayParsed = replay.parsed;
+        builtAttemptParsed = replayParsed;
         const requireSendPlaintextReasoning = !isOpenAiOperatedResponsesDestination(sendProvider)
           && requiresPlaintextReasoningReplay(sendProvider);
+        const destinationDecodesNative = destinationDecodesNativeCompactionBlob(sendProvider);
+        const stripNativeCompaction = replayParsed?._stripNativeCompactionEncryptedContent === true;
         // #8042: `ocx1:`/`ocx2:` are OpenCodex's own transparent envelopes, which no upstream can
         // decode, so canonical and official sends must lower them like ordinary turns do. `false`
         // leaves native blobs to the account-change scrub that already owns them on this path.
-        let replayBody = gatewayReplayParsed ? sanitizeReasoningInputContent(scrubOcxCompactionItems(
-          compactBody, destinationDecodesNativeCompactionBlob(sendProvider),
-          gatewayReplayParsed._stripReasoningEncryptedContent === true,
-        ), {
+        let replayBody = replayParsed ? sanitizeReasoningInputContent(replay.body, {
           preserveRawReasoningContent: !isOpenAiOperatedResponsesDestination(sendProvider)
             && sendProvider.preserveResponsesReasoningContent === true,
           dropNullContentChannel: !isOpenAiOperatedResponsesDestination(sendProvider),
-          stripEncryptedContent: gatewayReplayParsed._stripReasoningEncryptedContent === true || requireSendPlaintextReasoning,
-          dropForeignItemId: gatewayReplayParsed._dropForeignReasoningItemIds === true,
+          stripEncryptedContent: replayParsed._stripReasoningEncryptedContent === true || requireSendPlaintextReasoning,
+          dropForeignItemId: replayParsed._dropForeignReasoningItemIds === true,
           requirePlaintextReasoning: requireSendPlaintextReasoning,
-        }) : scrubOcxCompactionItems(compactBody, destinationDecodesNativeCompactionBlob(sendProvider), false) as typeof compactBody;
+        }) : scrubOcxCompactionItems(compactBody, destinationDecodesNative, false) as typeof compactBody;
         if (!isOpenAiOperatedResponsesDestination(sendProvider) && sendProvider.dropResponsesReasoningItems === true) {
           replayBody = dropResponsesReasoningInputItems(replayBody) as typeof replayBody;
         }
@@ -1134,6 +1077,15 @@ async function handleResponsesCompactInTurn(
           ).body as typeof replayBody;
           validateFinalCustomToolCompatibility(replayBody, sendProvider.supportsResponsesCustomTools);
         }
+        if (replay.rejectionMemoApplied && !compactReplayBodyHasReadableContinuation(replayBody, {
+          destinationDecodesNativeCompactionBlob: destinationDecodesNative,
+          stripNativeCompactionEncryptedContent: stripNativeCompaction,
+        })) {
+          throw new NativeCompactContextUnavailableError();
+        }
+        if (replayParsed) {
+          replayBody = scrubOcxCompactionItems(replayBody, destinationDecodesNative, stripNativeCompaction) as typeof replayBody;
+        }
         const programs = (replayBody as Record<string, unknown>).access_programs;
         requestedBlue = canonical && typeof programs === "object" && programs !== null
           && "cyber" in programs && programs.cyber === "daybreak_blue";
@@ -1148,14 +1100,21 @@ async function handleResponsesCompactInTurn(
         const text = JSON.stringify(body);
         serializedCompactModel = body.model;
         compactTier = captureServiceTier(text, body);
+        attemptForSend = builtAttemptParsed ? { outboundBody: text, parsed: builtAttemptParsed } : undefined;
         return text;
       };
-      const doFetch = (upstreamRecovery?: UpstreamSendRecovery) => fetchWithHeaderTimeout(
+      const doFetch = (upstreamRecovery?: UpstreamSendRecovery) => {
+        attemptForSend = undefined;
+        const initialBody = serializeCompactBody();
+        return fetchWithHeaderTimeout(
         compactUrl,
         applyUpstreamRecoveryInit({
           method: "POST",
           headers: wireHeaders,
-          body: serializeCompactBody(),
+          body: initialBody,
+          ...physicalSendGuardInit((_destination, finalHeaders) => {
+            compactCredentialMasks.push(createOutboundCredentialMask(Object.fromEntries(finalHeaders)));
+          }),
         }, upstreamRecovery),
         req.signal,
         // Keyed sends can refresh their destination after pacing. Their physical send below
@@ -1187,7 +1146,9 @@ async function handleResponsesCompactInTurn(
                 current = projectCapturedCustomToolPolicy(current, route.staticPolicy);
                 const rebuilt = new Headers(sendHeaders);
                 for (const name of Object.keys(sendProvider.headers ?? {})) rebuilt.delete(name);
-                for (const [name, value] of Object.entries(current.headers ?? {})) rebuilt.set(name, value);
+                // An unset Content-Type reference must fall back to JSON instead of dropping it.
+                if (!rebuilt.has("content-type")) rebuilt.set("content-type", "application/json");
+                applyConfiguredCompactHeaders(rebuilt, current, false);
                 rebuilt.set("authorization", `Bearer ${resolveProviderApiKey(current.apiKey)}`);
                 const currentGateway = gatewayTransport
                   ? buildResponsesTransport(
@@ -1244,11 +1205,14 @@ async function handleResponsesCompactInTurn(
         // pool sends: direct mode carries the caller's credential too (#914).
         sendProvider.authMode === "forward",
       ).then(res => {
+        if (attemptForSend) nativeCompactAttempts.set(res, attemptForSend);
+        attemptForSend = undefined;
         // Every real attempt response — including an intermediate 5xx the retry
         // wrapper replaces — proves the host was reached (#914 review).
         settleObservedCompactHostResponse();
         return res;
       });
+      };
       if (recovery === "single") return sendSingleCompactRecovery(sendBudget, spendTarget, compactTargetKey, errorDestinationLabel(compactUrl), doFetch);
       const reporter = createPhysicalSendReporter(sendBudget, spendTarget);
       const beforeSend = reporter.beforeSend;
@@ -1279,6 +1243,8 @@ async function handleResponsesCompactInTurn(
         ? formatErrorResponse(400, "invalid_request_error", redactSecretString(cause.message))
         : cause instanceof InvalidRetainedCompactionEnvelopeError
         ? formatErrorResponse(400, "invalid_request_error", cause.message)
+        : cause instanceof NativeCompactContextUnavailableError
+        ? jsonProviderContextOverflowResponse(cause.message)
         : cause instanceof ProviderApiKeyPausedError ? formatErrorResponse(403, "permission_error", cause.message) : undefined)
         ?? requestPacingOverloadResponse(cause) ?? spendLedgerStorageErrorResponse(error, logCtx) ?? (cause instanceof SendBudgetExhaustedError
         ? unboundPoolSpendRefusalResponse(logCtx) ?? formatErrorResponse(429, "request_send_budget_exhausted", cause.message)
@@ -1694,13 +1660,23 @@ async function handleResponsesCompactInTurn(
     await hasUpstreamReplayRefusal(upstream, req.signal, { requireCompleteBody: true });
     const bufferedResult = await bufferCompactResponseWithBytes(upstream, req.signal, config.stallTimeoutSec, isLocalUpstream(compactUrl));
     const buffered = bufferedResult.response;
+    const nativeAttempt = nativeCompactAttempts.get(upstream);
+    nativeCompactAttempts.delete(upstream);
     try {
+      if (nativeAttempt && upstream.status === 400 && isAutomaticReplayBlocked(upstream)) {
+        await rememberVetoedReasoningCiphertextRejection({
+          response: buffered, outboundBody: nativeAttempt.outboundBody, parsed: nativeAttempt.parsed, signal: req.signal,
+        });
+      }
+      if (nativeAttempt) nativeAttempt.outboundBody = "";
       const bufferedErrorText = buffered.ok
         ? ""
         : bufferedResult.bytes
           ? new TextDecoder().decode(bufferedResult.bytes)
           : await buffered.clone().text().catch(() => "");
       if (!buffered.ok) bufferedResult.bytes = undefined;
+    const redactBufferedError = () => redactBufferedCompactError(buffered, bufferedErrorText,
+      text => compactCredentialMasks.reduce((value, mask) => mask(value), text));
     // The client-facing 429 of a synthesized replay refusal says nothing about this
     // account's quota. Pool accounting keeps reading it as the transport failure it is,
     // which is also what it recorded before the status was corrected for the client.
@@ -1719,7 +1695,7 @@ async function handleResponsesCompactInTurn(
     // A premature 200 would clear soft-avoid while the client still sees a buffer 502.
     if (buffered.status === 499) {
       recordCompactPoolOutcome(outcomeCtx, 499);
-      return buffered;
+      return redactBufferedError();
     }
     // A body-confirmed quota failure can arrive behind a generic 5xx. Record it as
     // quota evidence; otherwise preserve the real upstream status so a local buffering
@@ -1753,10 +1729,10 @@ async function handleResponsesCompactInTurn(
           }
         }
       } catch { /* optional shape observation cannot change compact response delivery */ }
-      if (gatewayReplayParsed) {
+      if (gatewayTransport && nativeAttempt) {
         try {
           if (nativeCompactResponseSchema.safeParse(JSON.parse(compactResponseText)).success) {
-            commitReasoningReplayServingIdentity(gatewayReplayParsed._reasoningReplayScope);
+            commitReasoningReplayServingIdentity(nativeAttempt.parsed._reasoningReplayScope);
           }
         } catch { /* A malformed body cannot establish serving provenance. */ }
       }
@@ -1801,9 +1777,9 @@ async function handleResponsesCompactInTurn(
         hasExplicitClientReplayVeto(upstream) || bodyRefusal?.explicitVeto));
     }
     if (buffered.status !== 404 || isAutomaticReplayBlocked(upstream) || configuredSendBudgetExhausted()) {
-      return carryReplayRefusalToClient(upstream, buffered);
+      return carryReplayRefusalToClient(upstream, redactBufferedError());
     }
-    if (preserveConfiguredRefusal) nativeNotFound = buffered;
+    if (preserveConfiguredRefusal) nativeNotFound = redactBufferedError();
     } finally {
       bufferedResult.bytes = undefined;
     }

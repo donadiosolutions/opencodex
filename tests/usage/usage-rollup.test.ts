@@ -74,6 +74,32 @@ describe("durable numeric usage snapshots", () => {
     restored.mergeSnapshot(JSON.parse(JSON.stringify(merged.exportSnapshot())));
     expect(restored.summarize("all", timestamp)).toEqual(result);
   });
+  test("legacy v1 snapshots preserve totals without claiming modern measurement coverage", () => {
+    const source = createUsageSummaryAccumulator({ mode: "row-unique" });
+    source.add(row());
+    const snapshot = source.exportSnapshot();
+    for (const partition of snapshot.partitions) {
+      for (const [, model] of [...partition.models, ...partition.providers]) delete model.measurement;
+    }
+    const merged = createUsageSummaryAccumulator({ mode: "row-unique" });
+    merged.mergeSnapshot(JSON.parse(JSON.stringify(snapshot)));
+    merged.add(row());
+    merged.add(row({ model: "gpt-4o-mini" }));
+
+    const result = merged.summarize("all", timestamp);
+    expect(result.summary.totalTokens).toBe(330);
+    const legacyModel = result.models.find(model => model.model === "gpt-4o")!;
+    expect(legacyModel).toMatchObject({ requests: 2, totalTokens: 220 });
+    expect(legacyModel).not.toHaveProperty("measuredAttempts");
+    expect(result.models.find(model => model.model === "gpt-4o-mini")).toMatchObject({
+      measuredAttempts: 1, measuredTotalTokens: 110,
+    });
+    expect(result.providers[0]).not.toHaveProperty("measuredTotalTokens");
+
+    const restored = createUsageSummaryAccumulator({ mode: "row-unique" });
+    restored.mergeSnapshot(JSON.parse(JSON.stringify(merged.exportSnapshot())));
+    expect(restored.summarize("all", timestamp)).toEqual(result);
+  });
   test("builds parseable rollups and drops diagnostic details", () => {
     const builder = new UsageRollupBuilder({ timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, compactedBefore: timestamp + 1 });
     builder.add(row({ apiKeyId: "key-1", admissionKind: "configured", conversationId: "conversation-secret" }));

@@ -74,6 +74,29 @@ export type BufferedCompactResult = {
   bytes?: Uint8Array<ArrayBuffer>;
 };
 
+/** Apply delivery-only redaction after inspecting the original provider refusal. */
+export function redactBufferedCompactError(
+  response: Response,
+  errorText: string,
+  mask: (value: string) => string,
+): Response {
+  if (response.ok) return response;
+  const text = mask(errorText);
+  const statusText = mask(response.statusText);
+  const headers = new Headers(response.headers);
+  let changed = text !== errorText || statusText !== response.statusText;
+  for (const [name, value] of response.headers) {
+    if (name === "retry-after" || mask(value) === value) continue;
+    headers.delete(name);
+    changed = true;
+  }
+  if (!changed) return response;
+  const bodyChanged = response.body !== null && text !== errorText;
+  const replacement = new Response(bodyChanged ? text : response.body, { status: response.status, statusText, headers });
+  if (bodyChanged) void response.body?.cancel().catch(() => undefined);
+  return carryReplayRefusal(response, replacement);
+}
+
 export async function bufferCompactResponse(
   upstream: Response,
   signal: AbortSignal,

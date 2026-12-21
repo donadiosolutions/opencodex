@@ -76,7 +76,8 @@ a refusal before a paced retry. Its `bufferCompactResponseWithBytes` helper retu
 `Uint8Array` alongside the buffered `Response` on completed reads (and omits `bytes` on null-body,
 cancelled, oversized, stalled, or failed reads), with `bufferCompactResponse` remaining a wrapper,
 so `src/server/responses/compact.ts` decodes inspection and error text directly from those bytes
-instead of cloning the buffered response body. The compact default is 300 seconds even locally.
+instead of cloning the buffered response body. Compact error delivery masks sent credentials after
+classifying the provider response. The compact default is 300 seconds even locally.
 If the retry cannot send, an oversized body returns 502
 (`compact_response_too_large`) and a stalled body returns 504 (`upstream_stall_timeout`).
 Unset local header and stall clocks do not create an overall bound before
