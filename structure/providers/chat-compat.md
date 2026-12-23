@@ -4,9 +4,7 @@ Native steering follows [the shared WebSocket contract](../transports/streaming-
 
 The configuration-only [plaintext V2 contract](../subagents.md#plaintext-v2-agent-messages) is scoped to canonical ChatGPT Responses forwarding; other source-area behavior described here is unchanged. Cursor's localized native-shell names follow the [routing-commentary guard contract](cursor.md#cursor-native-exec).
 
-Native Codex Spark-specific request exceptions are absent. General Lite and namespace repair remain shared [Responses compatibility](../transports/responses.md#responses-httpsse), including other providers whose models happen to share a name fragment.
-
-That shared boundary also removes ChatGPT-only top-level `access_programs` from noncanonical Responses requests and preserves it for canonical ChatGPT forwarding.
+Native Codex Spark-specific request exceptions are absent. General Lite and namespace repair remain shared [Responses compatibility](../transports/responses.md#responses-httpsse), including providers whose models share a name fragment. That boundary drops ChatGPT-only `access_programs` on noncanonical Responses routes.
 
 ## Qwen sFNX Code Mode continuation
 
@@ -100,12 +98,18 @@ failure text, image order and sticky error status. Empty hints are applied once 
 text-empty group, not once per chunk; local grouping state never enters the wire payload.
 
 `src/responses/task-input.ts` recognizes complete external Codex task-input envelopes
-before translated Responses adapters: `function_call_output`, no `call_id` property,
+before translated Responses adapters: `function_call_output`, no usable pairing key,
 nonblank `id`/`name`/`namespace`, and fully representable nonempty text/image output.
+For Codex CLI standalone notifications with an `fco_<UUID>` item ID and nonblank name,
+the namespace may be omitted; explicit blank/invalid namespaces remain ineligible.
 `parser.ts` emits a user turn, clears pending reasoning and includes that turn in the
 existing continuation conversation-boundary calculation. The metadata is structural,
 not authentication. Unknown/opaque/malformed parts reject the entire conversion;
 ordinary missing/empty tool call ids retain the existing translated-route 400 guard.
+Retained continuation state keeps the original envelope, including an omitted namespace,
+so full client replays still match exact item fingerprints. Downgrading to a reader that
+requires a namespace cannot resume such history; re-upgrade the reader rather than mutate
+or discard the stored notification. No new snapshot format or invented namespace is used.
 On an expanded continuation, `src/responses/parser.ts` records where the new wire input starts
 in the parsed messages. This includes leading tool results. Developer guidance still follows
 those results and precedes the next conversational message.
@@ -547,9 +551,9 @@ receive the flag because tool use is already off, and a request with no tools on
 The flag constrains the model's output, not execution ordering. Sequential tool use is enforced by
 the caller's own loop returning each `tool_result` before issuing the next request; this mapping does not provide that.
 
-Claude Opus 5.5, Fable 5.1 and Sonnet 5.5 are upstream exceptions to the forced-choice mapping: Anthropic
-rejects `tool_choice: {type:"any"}` and `{type:"tool",name:...}` for that model, with or without adaptive
-thinking, for all three. The adapter sends `{type:"auto"}` for those choices so the request succeeds,
+Claude Opus 5.5+, Fable 5.1+ and Sonnet 5.5+ are upstream exceptions to the forced-choice mapping: Anthropic
+rejects `tool_choice: {type:"any"}` and `{type:"tool",name:...}` for those models, with or without adaptive
+thinking. The adapter sends `{type:"auto"}` for those choices so the request succeeds,
 but the caller's forced-tool guarantee cannot be preserved; the prompt must provide any required tool-use
 instruction. Other Claude model families retain the normal forced-choice mapping: Haiku 5.5 retains
 `any`/named tools, uses adaptive thinking for low..max, and reasoning none sends `disabled` without effort.
@@ -580,8 +584,6 @@ CodeBuddy refuses an unquoted, line-oriented full-width-bar `calls` container fo
 Issue #7516 reports live verification on Windows 11 x64 with `qoderclicn 1.1.70` for those two models and a single PNG, through both `--attachment` and inline `--input-format stream-json --output-format stream-json` stdin. OpenCodex uses only stdin; attachment flags are not added. The 1 MiB decoded ceiling is local resource policy, not a vendor maximum: the reported 96×96 PNG has a 36 KiB RGBA raster; larger upstream inputs remain unverified. This is reported evidence, not a fresh live test or a guarantee for other CLI versions; operators must use the verified version (no runtime version probe is added). Injected CLI tests prove serialization, omission markers, refusals and cancellation, not upstream image understanding. Global still replays historical images with `--no-session-persistence`, whose text/image association remains unverified across turns. The scaffold/replay output guards ([ADR-7517](../clients/qoder.md#qoder-assistant-text-replay-guard)) and selector ownership ([ADR-7512](../clients/qoder.md#qoder-settings-ownership)) remain independent.
 
 Canonical Responses identity sanitation removes top-level `user` and `safety_identifier` only at the strict ChatGPT Codex destination; narrowly scoped pre-output combo recovery follows [request-local target compatibility](../runtime.md#request-local-target-compatibility), and other adapter contracts remain unchanged.
-
-
 Upstream API-key usage follows the [physical-attempt account attribution contract](../dashboard-and-usage.md#upstream-key-account-attribution), independently of subscription quota observations.
 Unicode pattern normalization uses [copy-on-write traversal](../transports/byte-accounting.md#unicode-pattern-normalization) while preserving the existing schema and wire semantics.
 

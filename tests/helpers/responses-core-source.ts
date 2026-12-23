@@ -37,6 +37,7 @@ export const RESPONSES_CORE_MODULES = [
   "native-steering-settings.ts",
   "native-steering-policy.ts",
   "native-steering-replay.ts",
+  "codex-ws-cooldown.ts",
   "codex-ws-correlation.ts",
   // Reached from native dispatch: acknowledged-prefix state and its physical-send accounting.
   "codex-ws-send-accounting.ts",
@@ -49,12 +50,15 @@ export const RESPONSES_CORE_MODULES = [
   "core-auth.ts",
   "core-normalize.ts",
   "core-combo.ts",
+  "combo-task-recovery.ts",
+  // Reached from core-combo.ts: the per-target send-budget scope moved out of it (#9163).
+  "combo-send-budget-scope.ts",
+  "combo-target-binding.ts",
   // Reached from core.ts: the keepalive head a slow streaming combo selection commits (#8326).
   "combo-selection-keepalive.ts",
   "deferred-send-reporter.ts",
   "combo-admission-snapshot.ts",
   "combo-requested-effort.ts",
-  "combo-send-budget.ts",
   "core-combo-native.ts",
   // Reached from core-combo.ts: tool-loop continuations stay on the lane's previous target (#7298).
   "combo-tool-loop-pin.ts",
@@ -89,6 +93,7 @@ export const RESPONSES_CORE_MODULES = [
   "shadow-target-availability.ts",
   "compaction-routing.ts",
   "main-hard-lock-routing.ts",
+  "mandatory-tool-choice.ts",
   "compaction-recovery.ts",
   // Reached from compaction-recovery.ts: pre-turn model-switch V2 compaction 429 Retry-After omission (#9543).
   "compaction-preturn-fallback.ts",
@@ -124,6 +129,7 @@ export const RESPONSES_CORE_MODULES = [
   "attempt-wire-marks.ts",
   "reset-replay.ts",
   "passthrough-delivery.ts",
+  "passthrough-plaintext-sse.ts",
   // Reached from passthrough-delivery.ts: buffered combo children must honor a required tool_choice (#7456).
   "combo-required-tool-contract.ts",
   // Reached from passthrough-delivery.ts: streaming combo children enforce the caller's required tool (#7456).

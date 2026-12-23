@@ -93,6 +93,7 @@ import {
   type AttemptRecoveryKind,
   type CacheTelemetryProvenance,
   type PersistedRequestSpend,
+  type DroppedUsageAttempts,
   type PersistedUsageAttempt,
   type PersistedUsageEntry,
   type PersistedClaudeCompatibilityLog,
@@ -137,6 +138,7 @@ import type { RequestMetricsRecorder } from "./request-metrics";
 import { requestBodyField, requestBodyLogField, type RequestBodyEntryField, type RequestBodyLogContext } from "./request-body-facts";
 import { clientDeliveryField } from "../usage/client-delivery";
 import type { ClientDeliveryEntryField, ClientDeliveryLogContext } from "./client-delivery";
+import { clearClientDeliveryLiveForTests, endClientDeliveryLive } from "./client-delivery-live";
 import type {
   CacheDiagnosticDraft,
   CacheDiagnosticFinalFacts,
@@ -452,6 +454,8 @@ export interface RequestLogEntry extends DaybreakProgramFields, UpstreamErrorDia
   usage?: OcxUsage;
   totalTokens?: number;
   attempts?: PersistedUsageAttempt[];
+  /** Attempts a ledger row had no room for; only on rows read back from the ledger. */
+  droppedAttempts?: DroppedUsageAttempts[];
   /** True when persistence normalization drops any attempt. */
   attemptNormalizationDropped?: boolean;
   /**
@@ -640,6 +644,7 @@ export function requestLogEntryFromPersistedUsage(entry: PersistedUsageEntry): R
     ...(entry.usage ? { usage: entry.usage } : {}),
     ...(entry.totalTokens !== undefined ? { totalTokens: entry.totalTokens } : {}),
     ...(attempts !== undefined ? { attempts } : {}),
+    ...(entry.droppedAttempts?.length ? { droppedAttempts: entry.droppedAttempts } : {}),
     ...(entry.attemptNormalizationDropped === true
       ? { attemptNormalizationDropped: true } : {}),
     ...(spend ? { spend } : {}),
@@ -1478,6 +1483,7 @@ function writeFinalRequestLog(
   addLog: (entry: RequestLogEntry) => void = addRequestLog,
   attemptStatus?: number,
 ): void {
+  endClientDeliveryLive(requestId);
   // Mid-stream web-search aborts used to emit response.failed and land as 502/upstream_server_error.
   // Prefer the client-close classification whenever the captured reason says so.
   // A coordinated (attemptStatus) write carries an authoritative outer outcome; skip the heuristic.
@@ -2010,4 +2016,5 @@ export function clearRequestLogsForTests(): void {
   requestLogBytes = 0;
   requestLogsHydratedFromDisk = false;
   requestLogObserversForTests.clear();
+  clearClientDeliveryLiveForTests();
 }

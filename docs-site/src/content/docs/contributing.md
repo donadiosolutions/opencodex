@@ -110,10 +110,13 @@ bun run build
 
 GitHub Actions intentionally stay small:
 
-- **Cross-platform CI** (`.github/workflows/ci.yml`) runs the scoped Linux checks on pull
-  requests; the full Linux, macOS and Windows matrix runs by manual dispatch from `dev` with
-  `lane=all`. A PR green is not full-platform release evidence. After a batch of merges,
-  maintainers run one full dispatch on `dev` rather than one per PR.
+- **Cross-platform CI** (`.github/workflows/ci.yml`) runs static checks and the tests
+  closest to your change on pull requests. The job summary says how many more distant tests were
+  deferred. A maintainer can add `ci:full` to run the full Linux suite on a pull request. After a
+  batch of merges, maintainers dispatch `lane=all` on `dev` for macOS and Windows coverage and
+  release evidence.
+- **Complete Windows suite** (`.github/workflows/windows-full.yml`) runs every test on Windows by
+  hand on `dev`. Releases do not wait for it.
 - **Release** (`.github/workflows/release.yml`) is a manual `dev` workflow that selects an exact
   source with qualifying full-lane evidence, stamps the version in build checkouts, and checks
   npm and GitHub release history before it publishes. Publication stays off until the maintainer

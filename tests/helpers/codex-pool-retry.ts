@@ -9,8 +9,8 @@ import { clearCodexUpstreamHealth, clearThreadAccountMap } from "../../src/codex
 import { resetCodexModelEntitlementCacheForTests } from "../../src/codex/model-entitlements";
 import { clearRequestLogsForTests } from "../../src/server/request-log";
 import { startServer } from "../../src/server";
-import type { OcxConfig, OcxProviderConfig } from "../../src/types";
 import { ownedServiceHomeInspection } from "./owned-service-home-inspection";
+import type { OcxConfig, OcxProviderConfig } from "../../src/types";
 
 export const POOL_RETRY_MODEL = "gpt-5.5";
 
@@ -68,6 +68,8 @@ export function createPoolRetryHarness(context: {
   async function startPoolRetryHarness(
     reply: (accountId: string, request: Request) => Response | Promise<Response>,
     options: {
+      /** Only for in-process fixtures with both Codex homes isolated. */
+      ownedServiceHome?: boolean;
       secondAccount?: boolean;
       streamMode?: "legacy-tee" | "eager-relay";
       accountMode?: "direct" | "pool";
@@ -182,8 +184,8 @@ export function createPoolRetryHarness(context: {
     }
     for (const accountId of options.reauthAccountIds ?? []) markAccountNeedsReauth(accountId);
 
-    const server = startServer(0, options.ownedNativeMain
-      ? { inspectNativeCodexOwnership: ownedServiceHomeInspection("pool retry harness") }
+    const server = startServer(0, (options.ownedServiceHome || options.ownedNativeMain)
+      ? { inspectNativeCodexOwnership: ownedServiceHomeInspection("pool retry fixture") }
       : undefined);
     return {
       config,

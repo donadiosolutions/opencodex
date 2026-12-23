@@ -18,6 +18,8 @@ import {
   readCachedAgentTaskRecoveries,
   resetAgentTaskRecoveryCache,
   resolveCachedAgentTaskRecoveryWithResult,
+  waitForRecoveryFlight,
+  type RecoveryFlight,
   type AgentTaskRecoveryResolution,
   type AgentTaskRecoveryResolutionFailureReason,
 } from "./agent-task-recovery-cache";
@@ -143,13 +145,19 @@ interface AgentTaskRecoveryCallContext {
   resolvedAdmission?: Pick<DataPlaneAdmission, "kind">;
   apiKeyHeaderPresent?: boolean;
   traceId?: string;
+  /** The request's own recovery, kept across policy candidates. Read only when a task needs it. */
+  requestRecovery?: () => RequestTaskRecovery | undefined;
   /** Only the caller that starts a flight observes its sends. */
   onSend?: (send: RecoverySend) => void;
 }
 
 type AgentTaskRecoveryCacheContext = Pick<
   AgentTaskRecoveryCallContext,
-  "parentThreadId" | "resolvedAdmission" | "apiKeyHeaderPresent"
+  "parentThreadId" | "resolvedAdmission" | "apiKeyHeaderPresent" | "requestRecovery"
+>;
+
+type AgentTaskRecoveryAdmissionContext = Pick<
+  AgentTaskRecoveryCallContext, "resolvedAdmission" | "apiKeyHeaderPresent"
 >;
 
 export function agentTaskRecoveryConfig(config: OcxConfig): AgentTaskRecoveryOptions | null {
@@ -382,6 +390,8 @@ function injectAssignment(input: unknown, envelope: AgentEnvelope, assignment: s
 interface RecoveryAdmission {
   headers: Headers;
   cacheScope: string;
+  /** Asked again before every send: the login can expire while a retry waits. */
+  live: () => boolean;
 }
 
 function isNativeChatGptAccessToken(token: string): boolean {
@@ -411,6 +421,10 @@ function isNativeChatGptAccessToken(token: string): boolean {
   return !!auth && typeof auth === "object" && !Array.isArray(auth);
 }
 
+function hasRecoveryApiKeyHeader(req: Request, apiKeyHeaderPresent = false): boolean {
+  return apiKeyHeaderPresent || req.headers.has("x-opencodex-api-key") || req.headers.has("x-api-key");
+}
+
 function recoveryAdmission(
   req: Request,
   config: OcxConfig,
@@ -427,7 +441,7 @@ function recoveryAdmission(
   }
   // Remote/shared proxy admission is intentionally unsupported: caller-controlled
   // Codex metadata is not strong enough to authorize use of a stored ChatGPT session.
-  if (apiKeyHeaderPresent || req.headers.has("x-opencodex-api-key") || req.headers.has("x-api-key")) {
+  if (hasRecoveryApiKeyHeader(req, apiKeyHeaderPresent)) {
     return reject("api_key_header");
   }
 
@@ -461,7 +475,65 @@ function recoveryAdmission(
     .update(explicitAccountId)
     .digest("hex");
   diagnose(traceId, { stage: "admission", outcome: "accepted" });
-  return { headers, cacheScope };
+  return { headers, cacheScope, live: () => isNativeChatGptAccessToken(token) };
+}
+
+declare const requestTaskRecoveryBrand: unique symbol;
+/**
+ * One request's right to have its own encrypted tasks read, kept while policy candidates change (#10082).
+ * The next candidate's request carries no ChatGPT login, so it cannot prove that right itself. The
+ * handle is an empty object: login, tasks and text sit in a map only this module can reach, so
+ * nothing else can read, print or serialize them.
+ */
+export interface RequestTaskRecovery { readonly [requestTaskRecoveryBrand]: true }
+
+interface RequestTaskRecoveryState {
+  req: Request;
+  admissionContext: AgentTaskRecoveryAdmissionContext;
+  /** The tasks of the original body, bound to account and parent thread. Every other task is refused. */
+  tasks: ReadonlySet<string>;
+  /** History rehydrated for a candidate, which the shared cache may evict before the next one. */
+  texts: Map<string, string>;
+  /** The one recovery of this request. Its failure is kept as well, so no candidate sends it again. */
+  recovery?: { task: string; flight: RecoveryFlight };
+}
+const REQUEST_RECOVERIES = new WeakMap<RequestTaskRecovery, RequestTaskRecoveryState>();
+
+/** `input` is the original one, before any recovery put readable text into it. */
+export function openRequestTaskRecovery(
+  req: Request,
+  input: unknown,
+  config: OcxConfig,
+  admissionContext: AgentTaskRecoveryAdmissionContext = {},
+): RequestTaskRecovery {
+  const tasks = new Set<string>();
+  const parentThreadId = req.headers.get("x-codex-parent-thread-id")?.trim() ?? null;
+  const admission = recoveryAdmission(req, config, admissionContext.resolvedAdmission, admissionContext.apiKeyHeaderPresent);
+  if (Array.isArray(input) && admission) {
+    for (let index = 0; index < input.length; index += 1) {
+      const envelope = findEnvelopeAt(input, index);
+      if (envelope) tasks.add(cacheKeyForEnvelope(admission, parentThreadId, envelope));
+    }
+  }
+  const handle = Object.freeze({}) as RequestTaskRecovery;
+  REQUEST_RECOVERIES.set(handle, { req, admissionContext, tasks, texts: new Map() });
+  return handle;
+}
+
+/** The settled flight stays with the request, so its result, also a failure, answers every later candidate. */
+function startRequestRecovery(resolve: (signal: AbortSignal) => Promise<AgentTaskRecoveryResolution>): RecoveryFlight {
+  const controller = new AbortController();
+  const flight: RecoveryFlight = { controller, promise: resolve(controller.signal), waiters: 0, settled: false };
+  flight.promise = flight.promise.finally(() => { flight.settled = true; });
+  return flight;
+}
+
+/** End of the request. A recovery still running is stopped and can no longer hand its text to anyone. */
+export function releaseRequestTaskRecovery(handle: RequestTaskRecovery): void {
+  const state = REQUEST_RECOVERIES.get(handle);
+  state?.texts.clear();
+  state?.recovery?.flight.controller.abort(new DOMException("Request ended", "AbortError"));
+  REQUEST_RECOVERIES.delete(handle);
 }
 
 /** Reuse the authenticated, process-keyed recovery scope for memory-only replay.
@@ -479,6 +551,8 @@ export function agentTaskRecoveryReplayScope(
 }
 
 interface AdmittedRecovery {
+  /** Set when the request's own recovery admitted the task. */
+  requestRecovery?: RequestTaskRecovery;
   envelope: AgentEnvelope;
   admission: RecoveryAdmission;
   cacheKey: string;
@@ -526,6 +600,47 @@ function cacheKeyForEnvelope(
       envelope.ciphertexts,
     ]))
     .digest("hex");
+}
+
+function retainedRecoveryAdmission(
+  state: RequestTaskRecoveryState,
+  req: Request,
+  config: OcxConfig,
+  context: AgentTaskRecoveryAdmissionContext,
+): RecoveryAdmission | null {
+  const { resolvedAdmission, apiKeyHeaderPresent } = state.admissionContext;
+  if (hasRecoveryApiKeyHeader(req, context.apiKeyHeaderPresent)) return null;
+  return recoveryAdmission(state.req, config, resolvedAdmission, apiKeyHeaderPresent);
+}
+
+/**
+ * Prefer the original request's live admission for original tasks. Direct admission still lets
+ * the first candidate recover a task that history expansion added.
+ */
+function admittedCandidateRecovery(
+  req: Request,
+  input: unknown,
+  config: OcxConfig,
+  context: AgentTaskRecoveryCacheContext & Pick<AgentTaskRecoveryCallContext, "traceId">,
+): RecoveryAdmissionResult {
+  const envelope = findEnvelope(input, context.traceId);
+  if (!envelope) return { admitted: false, reason: "unsupported_envelope" };
+  const requestRecovery = context.requestRecovery?.();
+  const state = requestRecovery && REQUEST_RECOVERIES.get(requestRecovery);
+  const keptAdmission = state && retainedRecoveryAdmission(state, req, config, context);
+  if (state && keptAdmission) {
+    const cacheKey = cacheKeyForEnvelope(keptAdmission, context.parentThreadId, envelope);
+    if (state.tasks.has(cacheKey)) {
+      diagnose(context.traceId, { stage: "admission", outcome: "accepted" });
+      return { admitted: true, recovery: { envelope, admission: keptAdmission, cacheKey, requestRecovery } };
+    }
+  }
+  const admission = recoveryAdmission(
+    req, config, context.resolvedAdmission, context.apiKeyHeaderPresent, context.traceId,
+  );
+  if (!admission) return { admitted: false, reason: "admission_denied" };
+  const cacheKey = cacheKeyForEnvelope(admission, context.parentThreadId, envelope);
+  return { admitted: true, recovery: { envelope, admission, cacheKey } };
 }
 
 /**
@@ -598,14 +713,18 @@ export async function recoverAgentTaskHistory(
       reason: "history_limit",
     };
   }
-  const admission = recoveryAdmission(
-    req,
-    config,
-    context.resolvedAdmission,
-    context.apiKeyHeaderPresent,
-    context.traceId,
+  const handle = context.requestRecovery?.();
+  const state = handle && REQUEST_RECOVERIES.get(handle);
+  const directAdmission = recoveryAdmission(
+    req, config, context.resolvedAdmission, context.apiKeyHeaderPresent, state ? undefined : context.traceId,
   );
-  if (!admission) {
+  const admission = directAdmission ?? (state && retainedRecoveryAdmission(state, req, config, context));
+  const cacheKeys = admission
+    ? envelopes.map(envelope => cacheKeyForEnvelope(admission, context.parentThreadId, envelope))
+    : [];
+  // A stripped candidate may only rehydrate tasks present on the original wire. Expansion-added
+  // history still needs direct admission and no fallback candidate starts another history send.
+  if (!admission || (!directAdmission && !cacheKeys.every(key => state?.tasks.has(key)))) {
     return {
       matched: envelopes.length,
       recovered: 0,
@@ -614,13 +733,23 @@ export async function recoverAgentTaskHistory(
       reason: "admission",
     };
   }
-  const cacheKeys = envelopes.map(envelope => (
-    cacheKeyForEnvelope(admission, context.parentThreadId, envelope)
-  ));
   let recoveryCount = 0;
   const cachedAssignments = readCachedAgentTaskRecoveries(cacheKeys, options.cacheEntries ?? 200);
   let assignments: Array<string | null>;
-  if (cachedAssignments) {
+  if (!directAdmission) {
+    assignments = cacheKeys.map((key, index) => (
+      state?.texts.get(key) ?? cachedAssignments?.[index] ?? cachedAgentTaskRecovery(key)
+    ));
+    if (assignments.some(assignment => assignment === null)) {
+      return {
+        matched: envelopes.length,
+        recovered: 0,
+        recoveryCount,
+        complete: false,
+        reason: "recovery_failed",
+      };
+    }
+  } else if (cachedAssignments) {
     assignments = cachedAssignments;
   } else {
     const historyController = new AbortController();
@@ -730,7 +859,7 @@ export async function recoverAgentTaskHistory(
       };
     }
   }
-  if (context.abortSignal?.aborted) {
+  if (context.abortSignal?.aborted || (handle && state && !REQUEST_RECOVERIES.has(handle))) {
     return {
       matched: envelopes.length,
       recovered: 0,
@@ -739,7 +868,12 @@ export async function recoverAgentTaskHistory(
       reason: "caller_aborted",
     };
   }
-  for (const envelope of envelopes) input[envelope.itemIndex] = detachedInput[envelope.itemIndex];
+  for (let index = 0; index < envelopes.length; index += 1) {
+    const { itemIndex } = envelopes[index]!;
+    const key = cacheKeys[index]!;
+    input[itemIndex] = detachedInput[itemIndex];
+    if (state?.tasks.has(key)) state.texts.set(key, assignments[index]!);
+  }
   return {
     matched: envelopes.length,
     recovered: envelopes.length,
@@ -1039,6 +1173,7 @@ async function requestRecovery(
       ? Math.max(0, Math.min(MAX_RECOVERY_RETRIES, Math.floor(options.retries!)))
       : 0;
     for (let attempt = 0; ; attempt += 1) {
+      if (!admission.live()) return { recovered: false, reason: "recovery_unavailable" };
       const { resolution, retryable, retryHeaders } = await attemptRecovery(
         admission, envelope, options, signal, abortSignal, controller.signal, onSend, traceId,
       );
@@ -1104,27 +1239,27 @@ export async function recoverEncryptedAgentTaskForDelivery(
 ): Promise<AgentTaskRecoveryDeliveryResult> {
   // Admission is deliberately checked before cache access. A cache hit must not
   // turn this process into a plaintext oracle for an unauthenticated caller.
-  const admitted = admittedRecovery(
-    req,
-    input,
-    config,
-    context.parentThreadId,
-    context.resolvedAdmission,
-    context.apiKeyHeaderPresent,
-    context.traceId,
-  );
+  const admitted = admittedCandidateRecovery(req, input, config, context);
   if (!admitted.admitted) return { recovered: false, reason: admitted.reason };
-  const { admission, cacheKey, envelope } = admitted.recovery;
+  const { admission, cacheKey, envelope, requestRecovery: handle } = admitted.recovery;
   let resolverStarted = false;
-  const result = await resolveCachedAgentTaskRecoveryWithResult(
+  const resolve = (abortSignal: AbortSignal | undefined) => resolveCachedAgentTaskRecoveryWithResult(
     cacheKey,
     options.cacheEntries ?? 200,
     signal => {
       resolverStarted = true;
       return requestRecovery(admission, envelope, options, signal, context.onSend, context.traceId);
     },
-    context.abortSignal,
+    abortSignal,
   );
+  const state = handle && REQUEST_RECOVERIES.get(handle);
+  // Checked before the request's one recovery is started, not only while waiting for it.
+  if (context.abortSignal?.aborted) return { recovered: false, reason: "caller_cancelled" };
+  if (state) state.recovery ??= { task: cacheKey, flight: startRequestRecovery(resolve) };
+  if (state?.recovery && state.recovery.task !== cacheKey) return { recovered: false, reason: "recovery_unavailable" };
+  const result = await (state?.recovery
+    ? waitForRecoveryFlight(state.recovery.flight, context.abortSignal) : resolve(context.abortSignal));
+  if (handle && !REQUEST_RECOVERIES.has(handle)) return { recovered: false, reason: "caller_cancelled" };
   if (!result.recovered) {
     diagnose(context.traceId, {
       stage: "cache",
@@ -1256,22 +1391,16 @@ export function restoreCachedEncryptedAgentTasks(
     ) continue;
     const single = [item];
     // Revalidates caller credentials and the exact supported agent envelope before cache access.
-    const admitted = admittedRecovery(
-      req,
-      single,
-      config,
-      context.parentThreadId,
-      context.resolvedAdmission,
-      context.apiKeyHeaderPresent,
-    );
+    const admitted = admittedCandidateRecovery(req, single, config, context);
     if (!admitted.admitted) continue;
-    const assignment = cachedAgentTaskRecovery(admitted.recovery.cacheKey);
-    if (assignment && injectAssignment(single, admitted.recovery.envelope, assignment)) {
-      // injectAssignment detaches the item to protect retained continuation state from plaintext
-      // mutation. Copy that detached replacement back into the caller's array explicitly.
-      input[itemIndex] = single[0];
-      restored += 1;
-    }
+    const { cacheKey, envelope, requestRecovery: handle } = admitted.recovery;
+    const texts = handle && REQUEST_RECOVERIES.get(handle)?.texts;
+    const assignment = texts?.get(cacheKey) ?? cachedAgentTaskRecovery(cacheKey);
+    if (!assignment || !injectAssignment(single, envelope, assignment)) continue;
+    // injectAssignment detaches the item to keep plaintext out of retained continuation state.
+    input[itemIndex] = single[0];
+    texts?.set(cacheKey, assignment);
+    restored += 1;
   }
   return restored;
 }

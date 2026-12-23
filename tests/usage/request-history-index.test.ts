@@ -37,11 +37,14 @@ import {
 import { InvalidCursorError } from "../../src/routing/history/cursor";
 import { metaValue, recordSourceMeta, resetAndCreateSchema, setMeta } from "../../src/routing/history/ingest";
 import { HISTORY_DB_FILENAME, HISTORY_SCHEMA_VERSION } from "../../src/routing/history/schema";
+import { NAME_REF_SQL } from "../../src/routing/history/names";
+import { HISTORY_PAGE_ORDER, ROW_LOCATION_COLUMNS } from "../../src/routing/history/query-sql";
 import { getConfigDir } from "../../src/config";
 import { flushConfigDirHardeningForTests } from "../../src/config/paths";
 import { flushWindowsSecretAclReapsBeforeRemoval } from "../../src/lib/windows-secret-acl";
 import type { OcxConfig } from "../../src/types";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
+import { writeFormat3Index } from "../helpers/request-history-format-3";
 import { setUsageDetailNowForTests, USAGE_DETAIL_RETENTION_MS } from "../../src/usage/retention-contract";
 
 let testDir = "";
@@ -292,7 +295,7 @@ describe("request-history index (RI-02)", () => {
     closeRequestHistoryIndex();
     const { Database } = await import("bun:sqlite");
     const db = new Database(join(getConfigDir(), HISTORY_DB_FILENAME));
-    db.query("UPDATE requests SET requested_model = ? WHERE request_id = 'legacy-selector'").run(selector);
+    db.query("UPDATE history_names SET value = ? WHERE id = (SELECT requested_model_ref FROM history_rows WHERE request_id = 'legacy-selector')").run(selector);
     db.query("UPDATE schema_meta SET value = '1' WHERE key = 'schema_version'").run();
     db.close();
 
@@ -314,7 +317,8 @@ describe("request-history index (RI-02)", () => {
     const search = (query: string, cursor?: string) =>
       queryRequestHistory({ conversationId: query, provider: "one", from: 90 }, cursor, 2);
     const first = await search(link);
-    expect(first.rows.map(r => r.requestId)).toEqual(["c", "b"]);
+    // Rows sharing a timestamp come in reverse ledger order.
+    expect(first.rows.map(r => r.requestId)).toEqual(["b", "c"]);
     expect(first.hasMore).toBe(true);
     const last = await search(link, first.nextCursor);
     expect(last.rows.map(r => r.requestId)).toEqual(["a"]);
@@ -326,7 +330,7 @@ describe("request-history index (RI-02)", () => {
     const response = await apiGet(`/api/request-history?${params}`);
     expect(response.status).toBe(200);
     const body = await response.json() as { entries: Array<{ requestId: string }>; nextCursor: string };
-    expect(body.entries.map(row => row.requestId)).toEqual(["c", "b"]);
+    expect(body.entries.map(row => row.requestId)).toEqual(["b", "c"]);
     expect(body.nextCursor).toBe(first.nextCursor!);
   });
 
@@ -344,8 +348,8 @@ describe("request-history index (RI-02)", () => {
     expect(await lookup("")).toEqual([]);
   });
 
-  test("API key, conversation and profile pages read their index in order without a sort (#9103)", async () => {
-    // Equal timestamps check that request_id DESC still breaks ties across cursor pages.
+  test("every single-filter page reads its index in order without a sort (#9103)", async () => {
+    // Equal timestamps check that ledger order still breaks ties across cursor pages.
     for (const [id, timestamp, key] of [["k1", 1000, "key-a"], ["k2", 2000, "key-b"], ["k3", 3000, "key-a"], ["k4", 3000, "key-a"], ["k5", 4000, "key-a"]] as const) {
       appendUsageEntry(entry(id, timestamp, "a", "m1", { apiKeyId: key, conversationId: `conv-${key}` }));
     }
@@ -360,7 +364,7 @@ describe("request-history index (RI-02)", () => {
     try {
       byConversation = await queryRequestHistory({ conversationId: "conv-key-a" }, undefined, 10);
       conversationSql = querySpy.mock.calls.map(([sql]) => sql)
-        .find(sql => sql.includes("conversation_id = ?") && sql.includes("ORDER BY timestamp DESC"));
+        .find(sql => sql.includes("conversation_ref = ") && sql.includes("ORDER BY timestamp DESC"));
     } finally {
       querySpy.mockRestore();
     }
@@ -372,12 +376,15 @@ describe("request-history index (RI-02)", () => {
       const lookupPlan = db.query(`EXPLAIN QUERY PLAN ${conversationSql!}`).all(
         ...Array.from(conversationSql!.matchAll(/\?/g), () => 1),
       ) as Array<{ detail: string }>;
-      expect(lookupPlan.some(row => row.detail.includes("idx_requests_conversation"))).toBe(true);
+      expect(lookupPlan.some(row => row.detail.includes("idx_history_conversation"))).toBe(true);
       expect(lookupPlan.some(row => row.detail.includes("TEMP B-TREE"))).toBe(false);
-      for (const [column, index] of [["api_key_id", "idx_requests_api_key"], ["conversation_id", "idx_requests_conversation"], ["profile_id", "idx_requests_profile"]]) {
-        for (const extra of ["", " AND timestamp >= 0 AND timestamp <= 9999", " AND (timestamp < 3000 OR (timestamp = 3000 AND request_id < 'k4'))"]) {
+      for (const [column, index] of [
+        ["api_key_ref", "idx_history_api_key"], ["conversation_ref", "idx_history_conversation"], ["profile_ref", "idx_history_profile"],
+        ["provider_ref", "idx_history_provider"], ["model_ref", "idx_history_model"], ["requested_model_ref", "idx_history_requested_model"],
+      ]) {
+        for (const extra of ["", " AND timestamp >= 0 AND timestamp <= 9999", " AND (timestamp < 3000 OR (timestamp = 3000 AND byte_offset < 400))"]) {
           const plan = (db.query(
-            `EXPLAIN QUERY PLAN SELECT row_json, timestamp, request_id FROM requests WHERE ${column} = ?${extra} ORDER BY timestamp DESC, request_id DESC LIMIT ?`,
+            `EXPLAIN QUERY PLAN SELECT ${ROW_LOCATION_COLUMNS} FROM history_rows WHERE ${column} = ${NAME_REF_SQL}${extra} ${HISTORY_PAGE_ORDER} LIMIT ?`,
           ).all("x", 51) as Array<{ detail: string }>).map(row => row.detail).join("\n");
           expect(plan).toContain(`USING INDEX ${index} (${column}=?`);
           expect(plan).not.toContain("TEMP B-TREE");
@@ -388,27 +395,27 @@ describe("request-history index (RI-02)", () => {
     }
   });
 
-  test.each([2, 3])("upgrading a version-%i index rebuilds the single-column filter indexes in timestamp order", async (version) => {
+  test.each(["copied rows", "byte spans"])("upgrading version 4 rebuilds %s with the current detail window", async (format) => {
     appendUsageEntry(entry("legacy-row", 1000, "a", "m1", { apiKeyId: "key-a" }));
-    await queryRequestHistory({}, undefined, 10);
-    closeRequestHistoryIndex();
+    appendUsageEntry(entry("retained-row", 2000, "a", "m1", { apiKeyId: "key-a" }));
     const dbFile = join(getConfigDir(), HISTORY_DB_FILENAME);
+    if (format === "copied rows") {
+      // The old fork layout used the same tables as format 3 under version 4.
+      writeFormat3Index(dbFile);
+    } else {
+      await queryRequestHistory({}, undefined, 10);
+      closeRequestHistoryIndex();
+    }
     const legacy = new Database(dbFile);
-    legacy.exec("DROP INDEX idx_requests_api_key; CREATE INDEX idx_requests_api_key ON requests(api_key_id);");
-    legacy.query("UPDATE schema_meta SET value = ? WHERE key = 'schema_version'").run(String(version));
+    legacy.query("UPDATE schema_meta SET value = '4' WHERE key = 'schema_version'").run();
     legacy.close();
 
+    setUsageDetailNowForTests(USAGE_DETAIL_RETENTION_MS + 1001);
     const page = await queryRequestHistory({ apiKeyId: "key-a" }, undefined, 10);
-    expect(page.rows.map(row => row.requestId)).toEqual(["legacy-row"]);
+    expect(page.rows.map(row => row.requestId)).toEqual(["retained-row"]);
+    expect(page.meta.indexedRows).toBe(1);
     expect(page.meta.schemaVersion).toBe(HISTORY_SCHEMA_VERSION);
     expect(page.meta.lastError).toContain("rebuilt");
-    const upgraded = new Database(dbFile, { readonly: true });
-    try {
-      const { sql } = upgraded.query("SELECT sql FROM sqlite_master WHERE name = 'idx_requests_api_key'").get() as { sql: string };
-      expect(sql).toContain("api_key_id, timestamp DESC, request_id DESC");
-    } finally {
-      upgraded.close();
-    }
   });
 
   test("partial final JSONL line is skipped until it completes", async () => {

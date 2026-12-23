@@ -16,10 +16,11 @@ import {
   requestHistoryRowById,
   REQUEST_HISTORY_MAX_PAGE_SIZE,
 } from "../../routing/history/indexer";
-import { InvalidCursorError } from "../../routing/history/cursor";
+import { decodeHistoryCursor, InvalidCursorError } from "../../routing/history/cursor";
 import { usageHistoryMetadata } from "../../usage/retention-contract";
 import { requestLogEntryFromPersistedUsage } from "../request-log";
 import { publicLogUsage, requestLogDto } from "./shared";
+import { historyResponse } from "./history-response";
 import { jsonResponse } from "../auth-cors";
 import type { ManagementContext } from "./context";
 import type { PersistedUsageEntry } from "../../usage/log";
@@ -51,10 +52,7 @@ function finalAttemptTarget(entry: PersistedUsageEntry): { provider: string; mod
 
 export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promise<Response | null> {
   const { url, req, config } = ctx;
-  const supportExportPath = "/api/transaction-diagnostics/export";
-  if (!url.pathname.startsWith("/api/request-history") && url.pathname !== supportExportPath) return null;
-
-  if (url.pathname === supportExportPath && req.method === "GET") {
+  if (url.pathname === "/api/transaction-diagnostics/export" && req.method === "GET") {
     const allowed = new Set(["requestId", "from", "to"]);
     if ([...url.searchParams.keys()].some(key => !allowed.has(key))) {
       return jsonResponse({ error: { code: "invalid_selection", message: "only requestId or exact from/to selectors are accepted" } }, 400, req, config);
@@ -100,6 +98,12 @@ export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promis
     }
   }
 
+  if (!url.pathname.startsWith("/api/request-history")) return null;
+  return historyResponse(ready => readRequestHistory(ctx, ready), req, config);
+}
+
+async function readRequestHistory(ctx: ManagementContext, ready: () => Promise<void>): Promise<Response | null> {
+  const { url, req, config } = ctx;
   if (url.pathname === "/api/request-history" && req.method === "GET") {
     const statusRaw = parseQueryInt(url.searchParams.get("status"));
     if (statusRaw === "invalid") {
@@ -143,6 +147,8 @@ export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promis
     }
     const cursor = url.searchParams.get("cursor");
     try {
+      if (cursor !== null && decodeHistoryCursor(cursor) === null) throw new InvalidCursorError();
+      await ready();
       const page = await queryRequestHistory({
         provider: url.searchParams.get("provider")?.trim() || undefined,
         model: url.searchParams.get("model")?.trim() || undefined,
@@ -198,6 +204,7 @@ export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promis
       if (!requestId || requestId.includes("/")) {
         return jsonResponse({ error: { code: "not_found", message: "unknown request" } }, 404, req, config);
       }
+      await ready();
       const entry = await requestHistoryRowById(requestId);
       if (!entry) {
         return jsonResponse({ error: { code: "not_found", message: "unknown request" } }, 404, req, config);
@@ -243,6 +250,7 @@ export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promis
     if (!requestId || requestId.includes("/")) {
       return jsonResponse({ error: { code: "not_found", message: "unknown request" } }, 404, req, config);
     }
+    await ready();
     const entry = await requestHistoryRowById(requestId);
     if (!entry) {
       return jsonResponse({ error: { code: "not_found", message: "unknown request" } }, 404, req, config);

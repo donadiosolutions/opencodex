@@ -5,6 +5,7 @@
   "usage-credit-ledger-regressions.test.ts": "usage",
   "usage-provider-credit-price.test.ts": "usage",
   "usage-filter-index.test.ts": "usage",
+  "usage-filter-index-home-maintenance.test.ts": "usage",
   "usage-filter-paging.test.ts": "usage",
   "usage-passive-tail.test.ts": "usage",
   "request-log.test.ts": "usage",
@@ -41,5 +42,6 @@
   "usage-accounting-store.test.ts": "usage",
   "usage-detail-retention.test.ts": "usage",
   "usage-reporting-timezone.test.ts": "usage",
-  "api-compacted-usage.test.ts": "server"
+  "api-compacted-usage.test.ts": "server",
+  "usage-claude-5-6-pricing.test.ts": "usage"
 }

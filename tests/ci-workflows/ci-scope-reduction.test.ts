@@ -80,7 +80,7 @@ function term(source: string, inputs: SelectionInputs): string | boolean {
   if (text === "github.event.inputs.lane") return inputs.lane ?? "";
   if (text === "github.ref") return inputs.ref ?? "";
   if (text === "always()") return true;
-  const output = /^needs\.changes\.outputs\.([a-z-]+)$/.exec(text);
+  const output = /^needs\.changes\.outputs\.([a-z_-]+)$/.exec(text);
   if (output) {
     if (output[1] === "ci") return inputs.ci;
     if (output[1] === "native") return inputs.native;
@@ -442,10 +442,9 @@ describe("the native path filter", () => {
 
 describe("the native-gated jobs", () => {
   test("keep macOS off pull requests and leave desktop-shell on the native filter", () => {
-    // platform-macos and widget run on macOS runners, which pull requests never pay for.
-    for (const name of MACOS_JOBS) {
-      expect(`${name}:${jobs[name]?.if}`).toBe(`${name}:github.event_name != 'pull_request'`);
-    }
+    // platform-macos and widget run on macOS runners through manual dispatch.
+    expect(jobs.widget?.if).toBe("github.event_name != 'pull_request'");
+    expect(jobs["platform-macos"]?.if).toBe("github.event_name != 'pull_request'");
     // desktop-shell runs on ubuntu, so pull requests keep selecting it through the
     // native filter, widened by the package-affecting desktop filter.
     expect(jobs["desktop-shell"]?.if).toBe(

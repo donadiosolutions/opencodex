@@ -23,7 +23,7 @@ interface RecoveryCacheEntry {
   expiryTimer: ReturnType<typeof setTimeout> | null;
 }
 
-interface RecoveryFlight {
+export interface RecoveryFlight {
   controller: AbortController;
   promise: Promise<AgentTaskRecoveryResolution>;
   waiters: number;
@@ -164,7 +164,8 @@ async function waitForRecoveryCapacity(abortSignal?: AbortSignal): Promise<boole
   }
 }
 
-async function waitForRecoveryFlight(
+/** One caller's cancellation ends only its own wait. The last one to leave stops the flight. */
+export async function waitForRecoveryFlight(
   flight: RecoveryFlight,
   abortSignal?: AbortSignal,
 ): Promise<AgentTaskRecoveryResolution> {

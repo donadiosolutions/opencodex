@@ -11,9 +11,7 @@ Request-local adapter bindings are separate from registry authority in the Respo
 The configuration-only [plaintext V2 contract](../subagents.md#plaintext-v2-agent-messages)
 is scoped to canonical ChatGPT Responses forwarding; other source-area behavior described here is unchanged. Cursor's localized native-shell names follow the [routing-commentary guard contract](../providers/cursor.md#cursor-native-exec).
 
-Shared parsing and streaming follow the [request-copy](../transports/byte-accounting.md#request-copy-accounting) and [stream-buffer accounting](../transports/byte-accounting.md#stream-buffer-accounting) contracts. Response-attached WebSocket telemetry follows the [stage record identity contract](../transports/responses-wire-shapes.md#passthrough-sse-stream-shapes-314).
-
-The adapter's destination-specific field sanitation follows the [Responses transport contract](../transports/responses.md#responses-httpsse): noncanonical Responses routes drop ChatGPT-only top-level `access_programs`. Non-OpenAI destinations also drop `include: ["output.encrypted_content"]`, preserving other selectors and canonical forwarding.
+Shared parsing and streaming follow the [request-copy](../transports/byte-accounting.md#request-copy-accounting) and [stream-buffer accounting](../transports/byte-accounting.md#stream-buffer-accounting) contracts. Response-attached WebSocket telemetry follows the [stage record identity contract](../transports/responses-wire-shapes.md#passthrough-sse-stream-shapes-314). The adapter's destination-specific field sanitation follows the [Responses transport contract](../transports/responses.md#responses-httpsse): noncanonical Responses routes drop ChatGPT-only top-level `access_programs`. Non-OpenAI destinations also drop `include: ["output.encrypted_content"]`, preserving other selectors and canonical forwarding.
 
 ## Decision
 
@@ -45,7 +43,7 @@ Some adapters share another adapter's routed-tool semantics while retaining inde
   own Claude Code sign-in, and the turn neither requires nor injects an API key. The proxy-safety
   controls are set per invocation, through CLI arguments and the child environment, and
   `tests/providers/claude-cli-adapter.test.ts` pins them: `--tools ""`, `--strict-mcp-config`,
-  `--setting-sources ""`, `--no-session-persistence`, no permission bypass, a folded prompt staged
+  `--setting-sources ""`, `--no-session-persistence` for stateless replay, no permission bypass, a folded prompt staged
   in a 0600 per-turn file and passed as `--system-prompt-file` rather than as a world-readable
   argument, and a child environment that carries no inherited `ANTHROPIC_*` value.
   Its registry row is `authKind: "key"` with `keyOptional: true`, NOT `local`: the turn leaves the
@@ -460,7 +458,13 @@ explicit `wav`/`mp3` format, and produces an `OcxAudioContent` part. The parser 
 `src/adapters/openai-chat/messages.ts` emits it as an `input_audio` content part. A tool-result
 audio part cannot ride the text-only `role:"tool"` message; the adapter promotes it into a
 follow-up user message after the paired tool results, including audio from orphan tool results.
-Remote audio, unsupported formats, the
+
+The effective `anthropic` wire cannot carry audio, but `input_audio` in tool output is not refused
+there. The client replays that output on every later turn, so a refusal would lock the whole
+conversation. The parser's text marker is sent instead, and `src/adapters/anthropic-wire.ts` adds
+that an inline clip was not delivered. Audio in user content is still refused on this wire.
+
+Apart from that marker, remote audio, unsupported formats, the
 top-level `audio` spelling, developer audio, and audio in system or assistant content are
 refused. Native Responses, including both Azure aliases, forwards the original body; native Chat
 keeps its existing wire; the separate Chat-to-Responses projection still rejects audio/file

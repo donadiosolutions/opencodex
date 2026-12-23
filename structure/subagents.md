@@ -154,7 +154,7 @@ owns its [recovery attempt telemetry](transports/response-turn-membership.md). C
 Recovery recognises all four codex-rs message types (NEW_TASK, MESSAGE, FOLLOWUP_TASK,
 FINAL_ANSWER); a FINAL_ANSWER envelope may omit the Task name line, in which case the
 structured recipient is not cross-checked because the envelope names no recipient, and
-admission remains the trust boundary.
+admission remains the trust boundary. [Policy candidates](data-planes/policy-task-recovery.md) share one recovery.
 
 Admission follows the Responses listener that actually accepted the request. A request resolved as
 loopback may recover through a dedicated loopback companion even when the shared public bind requires
@@ -291,7 +291,7 @@ stays. Version 4 replaces bare `gpt-6-astra` and `gpt-6.1-sol` in place with the
 `subagentModelsVersion: 5` records completion, so later user edits (including an empty list or
 removing Astra) persist. The migration rebases on the latest disk config under the existing
 mutation lock; failed persistence degrades to an in-memory roster for that run without a stale
-whole-config overwrite. Existing disabled-model visibility rules remain unchanged.
+whole-config overwrite, and the next startup step that can save repeats the move on the file. Existing disabled-model visibility rules remain unchanged.
 
 Quota-aware fallback walks a configured chain when the featured model is exhausted, probing
 availability on a bounded interval (default 60 s, `src/codex/subagent-model-fallback.ts`). It rewrites
