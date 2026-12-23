@@ -131,6 +131,8 @@ describe("rows stay in the ledger", () => {
     seed(3);
     await openRequestHistoryIndex();
     const other = Bun.spawnSync([process.execPath, "-e", `
+      const retention = await import(${JSON.stringify(repoPath("src/usage/retention-contract.ts"))});
+      retention.setUsageDetailNowForTests(${USAGE_DETAIL_RETENTION_MS});
       const index = await import(${JSON.stringify(repoPath("src/routing/history/indexer.ts"))});
       const { renameSync, copyFileSync } = require("node:fs");
       const ledger = ${JSON.stringify(usageLogPath())};
