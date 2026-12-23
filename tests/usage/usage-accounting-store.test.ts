@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
-import { closeUsageAccountingStore, readUsageAccounting } from "../../src/usage/accounting-store";
+import { closeUsageAccountingStore, hasCompactedUsageLedger, lastUsageCompactionBoundary, readUsageAccounting } from "../../src/usage/accounting-store";
 import { summarizeUsage } from "../../src/usage/summary";
+import { compactUsageLedger } from "../../src/usage/ledger-compaction";
 import type { PersistedUsageEntry } from "../../src/usage/log";
 import { UsageRollupBuilder } from "../../src/usage/rollup";
 import { readAccountingKeyUsage, HistoricalUsagePrecisionError } from "../../src/usage/accounting-store";
@@ -64,6 +65,20 @@ test("compacted days and recent entries preserve every report and key lifetime c
   expect((await readUsageAccounting({ now, filter: { provider: "openai", apiKeyId: "key" } })).accumulator.summarize("all", now).summary.totalTokens).toBe(24);
   expect((await readAccountingKeyUsage(["key"], now)).rollup.get("key")).toMatchObject({ totalRequests: 2, requests7d: 1 });
   await expect(readUsageAccounting({ now, window: { since: old.timestamp, until: now } })).rejects.toBeInstanceOf(HistoricalUsagePrecisionError);
+});
+
+test("accounting reads historical rollups after lossless segment compression", async () => {
+  const cutoff = now - 7 * 86_400_000;
+  const builder = new UsageRollupBuilder({ timeZone: "UTC", compactedBefore: cutoff });
+  const old = entry("old", cutoff - 86_400_000);
+  builder.add(old);
+  const ledgerPath = join(home, "usage.jsonl");
+  writeFileSync(ledgerPath, builder.finish().map(row => JSON.stringify(row)).join("\n") + "\n");
+  await compactUsageLedger({ ledgerPath, rotate: true, rotateBytes: 1, graceMs: 0 });
+  expect(existsSync(ledgerPath)).toBe(false);
+  expect(hasCompactedUsageLedger()).toBe(true);
+  expect(lastUsageCompactionBoundary()).toBe(cutoff);
+  expect((await readUsageAccounting({ now })).accumulator.summarize("all", now).summary.totalTokens).toBe(12);
 });
 
 test("compacted and recent accounting preserve app detail and first-party Flex pricing", async () => {

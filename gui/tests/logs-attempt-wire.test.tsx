@@ -127,6 +127,8 @@ test("an attempt's caption names WSS reuse, frame and first event, or HTTPS/SSE 
   expect(attemptWireSummary({ transport: "https", requestBytes: 10, bodyEncoding: "identity" }, t, "en"))
     .toBe('HTTPS/SSE · <logs.detail.wire.bodyBytes>{"size":"10 B"}');
   // Values the page cannot vouch for read as unmeasured, and an unknown reason or coding is not printed.
+  expect(attemptWireSummary({ transport: "https", wsFallback: "recent-disconnects" }, t, "en"))
+    .toBe('HTTPS/SSE · <logs.detail.wire.fallback>{"reason":"<logs.detail.wire.fallback.recent-disconnects>"}');
   expect(attemptWireSummary({ transport: "https", wsFallback: "upstream said things", requestBytes: -1, bodyEncoding: "<b>", responseHeadersMs: 1.5 }, t, "en"))
     .toBe("HTTPS/SSE");
   expect(attemptWireSummary(undefined, t, "en")).toBeNull();
@@ -185,4 +187,23 @@ test("the detail dialog shows the timing breakdown and each attempt's transport"
     expect(performance).not.toContain("Local pacing wait");
     expect(performance).not.toContain("Unavailable");
   } finally { await act(async () => { fresh.root.unmount(); }); }
+});
+
+test("Logs: requested-only Codex Persistent survives the table, detail and attempt views", async () => {
+  mockLogs([row("req-1", {
+    provider: "openai", model: "gpt-test", client: "codex_desktop", requestedEffort: "disabled",
+    attempts: [{ ordinal: 1, provider: "openai", model: "gpt-test", adapter: "openai-responses", status: 200,
+      durationMs: 10, sendCount: 1, recoveryKinds: [], usageStatus: "reported", requestedEffort: "disabled" }],
+  })]);
+  const { root, container } = await mountLogs();
+  try {
+    const cell = container.querySelector<HTMLElement>(".log-reasoning-cell");
+    expect(cell?.textContent).toBe("Persistent");
+    expect(cell?.title).toContain("requestedEffort=disabled");
+    await act(async () => { container.querySelector<HTMLButtonElement>(".log-detail-btn")!.click(); });
+    const dialog = container.querySelector<HTMLElement>(".log-detail-card")!;
+    expect(dialog.querySelectorAll('[title*="requestedEffort=disabled"]')).toHaveLength(2);
+    expect(dialog.querySelector(".log-detail-attempts tbody tr")?.textContent).toContain("Persistent");
+    expect(dialog.textContent).not.toContain("configuration_update=");
+  } finally { await act(async () => { root.unmount(); }); }
 });

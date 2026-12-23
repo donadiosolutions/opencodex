@@ -38,7 +38,7 @@ describe("CI review lanes", () => {
 
     for (const [path, expectedKeys] of [
       // No `branches`: the stacked-base exemption has no enumerable branch list.
-      [".github/workflows/ci.yml", []],
+      [".github/workflows/ci.yml", ["types"]],
       [".github/workflows/service-lifecycle.yml", ["branches", "paths"]],
     ] as const) {
       const workflow = Bun.YAML.parse(await readText(path)) as {
@@ -64,7 +64,7 @@ describe("CI review lanes", () => {
       expect(Object.keys(trigger).sort()).toEqual([...expectedKeys].sort());
       if ("types" in trigger) {
         // If a future change genuinely needs `types`, it must still cover the
-        // three events the default covers.
+        // three events the default covers. Label changes go through pr-ci-labels.yml.
         expect([...(trigger.types as string[])].sort()).toEqual(["opened", "reopened", "synchronize"]);
       }
     }
@@ -172,7 +172,7 @@ describe("CI review lanes", () => {
     expect(changesJob?.outputs?.ci).toBe("${{ steps.scope.outputs.ci }}");
     expect(scopeStep?.id).toBe("scope");
     expect(scopeStep?.shell).toBe("bash");
-    expect(scopeStep?.env?.CI_SCOPE).toBe("${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && (github.event.inputs.lane == '' || github.event.inputs.lane == 'all')) && 'true' || steps.filter.outputs.ci }}");
+    expect(scopeStep?.env?.CI_SCOPE).toBe("${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && (github.event.inputs.lane == '' || github.event.inputs.lane == 'all')) && 'true' || steps.labels.outputs.full == 'true' && 'true' || steps.filter.outputs.ci }}");
     expect(scopeStep?.run).not.toContain("${{");
     expect(scopeStep?.run).toContain('case "$CI_SCOPE" in');
     expect(scopeStep?.run).toContain("true|false)");
@@ -284,7 +284,7 @@ describe("CI review lanes", () => {
       expect(enabled("npm-global-smoke", event, lane, "true", "false")).toBe(false);
     }
     for (const windows of ["true", "false", ""]) {
-      // Even a Windows-sensitive pull request runs only the fast Ubuntu subset.
+      // A Windows-sensitive pull request still runs only the fast Ubuntu subset by default.
       expect(enabled("platform-windows", "pull_request", "", "true", "true", "true", windows)).toBe(false);
     }
     expect(enabled("platform-windows", "schedule", "", "false", "false", "false")).toBe(true);
@@ -421,7 +421,7 @@ describe("Windows and nightly CI contracts", () => {
         checkouts += 1;
       }
     }
-    expect(checkouts).toBe(18);
+    expect(checkouts).toBe(19);
     expect(diagnosticCheckouts).toBe(1);
   });
 
@@ -432,7 +432,8 @@ describe("Windows and nightly CI contracts", () => {
     const aggregate = ci.jobs.ci!;
     const step = aggregate.steps?.find(candidate => candidate.name === "Assert every job this event requested succeeded");
     expect(step?.shell).toBe("bash");
-    expect(step?.env?.CHANGES_WINDOWS).toBe("${{ needs.changes.outputs.windows }}");
+    // A Windows-sensitive change is advisory and has no input to the aggregate gate.
+    expect(step?.env?.CHANGES_WINDOWS).toBeUndefined();
     // Execute only the expectation block (as ci-scope-reduction.test.ts does): the
     // leg count after it calls the Actions API, which a test must not reach.
     const script = step!.run!;

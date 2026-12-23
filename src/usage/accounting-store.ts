@@ -1,10 +1,11 @@
 /** Rebuildable accounting-only projection. Canonical detail never lives here. */
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, openSync, readSync, unlinkSync } from "node:fs";
+import { chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { getConfigDir } from "../config/paths";
 import { recordOwnedConfigPath } from "../lib/config-ownership";
 import { currentUsageLogRevision, usageLogIdentityKey, usageLogPath, usageLogRevisionKey, type PersistedUsageEntry, type UsageLogRevision } from "./log";
+import { openUsageLedger, type UsageLedgerFile } from "./ledger-file";
 import { scanUsageLedgerCooperatively, UsageLedgerRebuildRequiredError, type UsageLedgerScanResult } from "./ledger-scanner";
 import { projectUsageAccountingEntry } from "./accounting-entry";
 import { accountingFilterKey, parseUsageRollupRecord, type UsageRollupRecord } from "./rollup";
@@ -45,30 +46,26 @@ export class HistoricalUsagePrecisionError extends Error {
   constructor(readonly history: UsageHistoryMetadata) { super("Historical usage requires whole reporting-day boundaries"); }
 }
 
-export function hasCompactedUsageLedger(): boolean {
-  let fd: number | undefined;
+function usageRollupHeader(): string | null {
+  let ledger: UsageLedgerFile | undefined;
   try {
-    fd = openSync(usageLogPath(), "r");
-    const buffer = Buffer.alloc(256);
-    const length = readSync(fd, buffer, 0, buffer.length, 0);
-    return /"kind"\s*:\s*"usage-rollup"/.test(buffer.toString("utf8", 0, length));
-  } catch { return false; }
-  finally { if (fd !== undefined) closeSync(fd); }
+    ledger = openUsageLedger();
+    const header = Buffer.alloc(512);
+    const length = ledger.read(header, 0, header.length, 0);
+    const text = header.toString("utf8", 0, length).split("\n", 1)[0]!;
+    return /"kind"\s*:\s*"usage-rollup"/.test(text) ? text : null;
+  } catch { return null; }
+  finally { ledger?.close(); }
+}
+
+export function hasCompactedUsageLedger(): boolean {
+  return usageRollupHeader() !== null;
 }
 
 /** Header-only scheduling hint; accounting still validates the complete record. */
 export function lastUsageCompactionBoundary(): number | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(usageLogPath(), "r");
-    const header = Buffer.alloc(512);
-    const length = readSync(fd, header, 0, header.length, 0);
-    const text = header.toString("utf8", 0, length);
-    if (!/"kind"\s*:\s*"usage-rollup"/.test(text)) return undefined;
-    const raw = text.match(/"compactedBefore"\s*:\s*(\d+)/)?.[1];
-    return raw ? Number(raw) : undefined;
-  } catch { return undefined; }
-  finally { if (fd !== undefined) closeSync(fd); }
+  const raw = usageRollupHeader()?.match(/"compactedBefore"\s*:\s*(\d+)/)?.[1];
+  return raw ? Number(raw) : undefined;
 }
 
 export function closeUsageAccountingStore(): void {

@@ -13,7 +13,7 @@ function projectUsage(usage: NonNullable<PersistedUsageEntry["usage"]>): NonNull
 }
 function projectAttempt(attempt: PersistedUsageAttempt): PersistedUsageAttempt {
   return {
-    ...pick(attempt, ["ordinal", "provider", "model", "status", "durationMs", "sendCount", "usageStatus",
+    ...pick(attempt, ["ordinal", "merged", "provider", "model", "status", "durationMs", "sendCount", "usageStatus",
       "totalTokens", "cacheProvenance", "accountLogLabel", "streamAborted", "firstOutputMs", "locallyAnswered"]),
     ...(attempt.usage ? { usage: projectUsage(attempt.usage) } : {}),
     // Required schema fields carry no accounting data.
@@ -34,7 +34,7 @@ export function projectUsageAccountingEntry(entry: PersistedUsageEntry): Persist
   const result: PersistedUsageEntry = {
     ...pick(entry, ["requestId", "timestamp", "provider", "model", "surface", "inboundProtocol", "client", "apiKeyId", "admissionKind",
       "accountLogLabel", "resolvedModel", "status", "durationMs", "usageStatus", "totalTokens",
-      "cacheProvenance", "responseServiceTier", "requestedServiceTier", "configuredServiceTier"]),
+      "cacheProvenance", "responseServiceTier", "requestedServiceTier", "configuredServiceTier", "droppedAttempts"]),
     ...(entry.client === "unknown" ? clientNameField(entry.clientName) : {}),
     ...(entry.usage ? { usage: projectUsage(entry.usage) } : {}),
     ...(entry.attempts ? { attempts: entry.attempts.map(projectAttempt) } : {}),

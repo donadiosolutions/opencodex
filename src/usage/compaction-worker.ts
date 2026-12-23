@@ -1,7 +1,8 @@
 /** Streaming migration runs entirely off the serving thread; only its owner publishes. */
 import { createHash, type Hash } from "node:crypto";
 import { closeSync, fstatSync, fsyncSync, openSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { exactFileIdentity, usageLogIdentityKey, usageLogRevisionKey,
+import { exactFileIdentity } from "./ledger-file";
+import { usageLogIdentityKey, usageLogRevisionKey,
   type UsageLogRevision } from "./log";
 import { parseCompactionLine } from "./compaction-record";
 import { USAGE_DETAIL_RETENTION_MS } from "./retention-contract";

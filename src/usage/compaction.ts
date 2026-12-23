@@ -6,7 +6,8 @@ import { assertSpendLedgerOwnerHeld } from "../lib/spend-ledger-owner";
 import { renameAtomicFile } from "../lib/windows-atomic-replace";
 import { spawnWorker } from "../lib/worker-embed";
 import { registerStorageWorker, terminateStorageWorker, withStorageWorkerSpawnGate } from "../storage/worker-lifecycle";
-import { currentUsageLogRevision, exactFileIdentity, usageLogIdentityKey, usageLogPath, usageLogRevisionKey, type UsageLogRevision } from "./log";
+import { exactFileIdentity } from "./ledger-file";
+import { currentUsageLogRevision, usageLogIdentityKey, usageLogPath, usageLogRevisionKey, type UsageLogRevision } from "./log";
 import { parseCompactionLine } from "./compaction-record";
 import { captureUserCostOverlaySnapshot, type UserCostOverlaySnapshot } from "./user-cost-overlays";
 

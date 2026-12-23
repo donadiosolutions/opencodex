@@ -1,10 +1,15 @@
 import { transportObserver, recordRequestShape, recordContextTransformation, recordCompletedCompaction } from "../transaction-capture";
 import { recordRouteAuth } from "../transaction-auth-capture";
 import { isEgressTransparentExecutor, markEgressTransparentExecutor } from "../../lib/provider-egress";
+import {
+  refreshNativeMainCompactContext,
+  refreshPoolCompactContext,
+  resolveAlternateCompactContext,
+  applyConfiguredCompactHeaders,
+} from "./compact-context";
 import { assertModelNotDenied, ModelDeniedError, modelDeniedResponse, projectModelDeniedLog } from "../../lib/denied-models";
 import { clientFacingModelLabel, clientFacingModelText, type ClientFacingModelLabel } from "../../lib/error-destination";
 import { conversationStateAccountId, releaseRequestOwnedMainOnOutcome, isKeyedRequestOwnedMain } from "../../codex/request-owned-affinity";
-import { CodexInstallationIdUnavailableError } from "../../codex/installation-id";
 import { MAIN_CODEX_ACCOUNT_ID } from "../../codex/account-id";
 import { applyCodexRoutingHint, isolateCodexPoolClientMetadata } from "../../codex/forward-transport-headers";
 import { captureAccountAutoPauseAttempt, wasAccountAutoPaused, wasPermanentAccountRefusal } from "../../oauth/account-auto-pause";
@@ -14,7 +19,6 @@ import { createPhysicalSendReporter, rebindPhysicalSend } from "../../lib/reques
 import { hasResponseMediaType } from "../../lib/http-response-semantics";
 import { createInferenceSendBudget, fundChatGptRetryAttempts } from "../inference/context";
 import { unboundPoolSpendRefusalResponse } from "../workflow-refusal";
-import { capturePoolQuotaWriter } from "../../codex/account-store";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { previewXaiOauthWireModel } from "./core-normalize";
@@ -43,7 +47,7 @@ import { resolveComboId, targetKey } from "../../combos";
 import { isInjectionDebugEnabled } from "../../lib/debug-settings";
 import { injectionDebugLog } from "../../lib/injection-debug-log";
 import { modelInList, namespacedToolName } from "../../types";
-import type { AdapterEvent, CodexAccountMode, OcxConfig, OcxParsedRequest, OcxProviderConfig, OcxProviderContinuationState, OcxUsage } from "../../types";
+import type { AdapterEvent, OcxConfig, OcxParsedRequest, OcxProviderConfig, OcxProviderContinuationState, OcxUsage } from "../../types";
 import {
   forceRefreshOAuthAccessSnapshot,
   getOAuthCredentialApiBaseUrl,
@@ -60,8 +64,6 @@ import {
   callerCodexWorkspaceAccountId,
   createCodexAuthDispatchGuard,
   unwrapUpstreamRetryEvidenceError,
-  CodexMainProfileDrainingError,
-  headersForCodexAuthContext,
   materializeCodexUpstreamAuthAsync,
   isCodexAuthContextUsable,
   resolveCodexAuthContext,
@@ -70,13 +72,11 @@ import {
   codexTransientProbeGrant,
   codexProbeQuotaScope,
   releaseCodexAuthContextProbeLease,
-  stripCodexRuntimeProviderFields,
   type CodexAuthContext,
 } from "../../codex/auth-context";
 import type { NativeMainRefreshDependencies } from "../../codex/main-account";
 import {
   formatCodexProviderForLog,
-  handOffThreadAffinityGeneration,
   recordCodexUpstreamOutcome,
   type CodexUpstreamOutcome,
 } from "../../codex/routing";
@@ -90,8 +90,6 @@ import {
   conversationCarriesUploadedFiles,
 } from "./account-change-state";
 import {
-  TokenRefreshError,
-  forceRefreshCodexPoolToken,
   readCodexAccountRecord,
 } from "../../codex/account-store";
 import {
@@ -173,6 +171,7 @@ import {
 import { hardLockSideRerouteForCompact } from "./hard-lock-side-reroute";
 import { isUsageDebugEnabled } from "../../usage/debug";
 import {
+  markInternalRequestBody,
   readJsonRequestBody,
   resolveInboundBodyLimitBytes,
   DecompressedBodyTooLargeError,
@@ -209,6 +208,7 @@ import {
   usageFromResponsesPayload,
   type RequestLogContext,
 } from "../request-log";
+import { withSyntheticReplayRefusalLog } from "../request-log-failure-detail";
 import { noteCredentialAttemptSend, sealCredentialRefusal } from "../credential-recovery-attempt";
 import type { AttemptRecoveryKind } from "../../usage/log";
 import {
@@ -222,14 +222,12 @@ import {
 import { hasResponsesItemIdRepair, relaySseWithResponsesItemIdRepair } from "../responses-item-id-repair";
 import type { EffectiveSubagentRoster, SpawnAgentSurface } from "../../codex/catalog";
 import { codexAuthContextLogLabel } from "../../codex/account-label";
-import { rebindPoolCreditPolicy } from "../../codex/pool-credit-policy";
 import { clientCancelledResponse } from "./core-errors";
 
 import {
   decodeRequestErrorResponse,
   handleResponses,
   preAuthUpstreamHostCircuitKey,
-  poolCredentialRefreshIncompleteResponse,
   shouldRetryCodexScopedQuotaOnAlternate,
   upstreamHostCircuitOpenResponse,
   usesCodexForwardPoolAuth,
@@ -245,7 +243,6 @@ import { redactHostedImageDisplayPaths } from "../responses-hosted-image-display
 import { warnEagerCodexToolCatalog } from "./codex-tool-catalog";
 import { compactHandoffRoute, forgetCompactHandoffRoute, rememberCompactHandoffRoute } from "./compact-handoff-route";
 import { runInTurnReplayIngress } from "../../lib/turn-replay-gate";
-import { applyConfiguredCompactHeaders, refreshNativeMainCompactContext } from "./compact-auth";
 
 export { bufferCompactResponse, COMPACT_RESPONSE_MAX_BYTES, compactResponseTooLargeError } from "./compact-response-body";
 export {
@@ -272,186 +269,6 @@ export interface HandleResponsesCompactOptions {
   sendBudget?: RequestExecutionBudget;
 }
 
-/** See the core counterpart: only a dead grant is terminal (#2887). */
-function isTerminalCompactPoolRefreshFailure(error: unknown): boolean {
-  return error instanceof TokenRefreshError && (error.reason === "revoked" || error.reason === "expired");
-}
-
-/**
- * Compact's forced refresh for an ordinary stored pool credential rejected with a
- * pre-stream 401. Mirrors {@link refreshNativeMainCompactContext} so the two 401
- * contracts on this endpoint cannot drift.
- */
-async function refreshPoolCompactContext(args: {
-  req: Request;
-  config: OcxConfig;
-  modelId?: string;
-  admission?: DataPlaneAdmission;
-  authCtx: CodexAuthContext & { kind: "pool" };
-  provider: OcxProviderConfig;
-  codexAccountMode?: CodexAccountMode;
-  /**
-   * Public selector for the account this refresh is for, when the request carried one. The
-   * caller has it and this function does not, because compact takes no `RouteResult` — which
-   * is the whole reason the refusal here used to be less specific than the one core returns
-   * for the identical failure.
-   */
-  codexAccountNamespace?: string;
-  substituteMainCredential: boolean;
-  options: HandleResponsesCompactOptions;
-}): Promise<
-  | { ok: true; authCtx: CodexAuthContext; provider: OcxProviderConfig; headers: Headers }
-  | { ok: false; response: Response; quarantine: boolean; quarantineGeneration?: number }
-> {
-  const { req, config, authCtx, provider, codexAccountMode, substituteMainCredential, options } = args;
-  const reauthResponse = () => formatErrorResponse(
-    401,
-    "authentication_error",
-    "Selected Codex account needs reauthentication",
-  );
-  try {
-    const refreshed = await forceRefreshCodexPoolToken(authCtx.accountId, {
-      rejectedGeneration: authCtx.generation,
-      rejectedAccessToken: authCtx.accessToken,
-      signal: req.signal,
-    });
-    // See the core counterpart: a successful response can rotate only the refresh grant,
-    // so the credential may already sit at a later generation than the one we rejected.
-    if (!refreshed.rotated) {
-      return { ok: false, quarantine: true, quarantineGeneration: refreshed.generation, response: reauthResponse() };
-    }
-    if (refreshed.selfRefreshed) {
-      handOffThreadAffinityGeneration(authCtx.accountId, authCtx.generation, refreshed.generation);
-    }
-    const refreshedAuthCtx: CodexAuthContext = {
-      ...authCtx,
-      accessToken: refreshed.accessToken,
-      chatgptAccountId: refreshed.chatgptAccountId,
-      generation: refreshed.generation,
-      poolQuotaWriter: capturePoolQuotaWriter(authCtx.accountId, refreshed),
-    };
-    // See the core counterpart: the spread dropped the WeakMap-bound credit policy, so a hold
-    // or opt-out landing during the refresh await would go unchecked on the copy.
-    rebindPoolCreditPolicy(authCtx, refreshedAuthCtx);
-    const refreshedProvider = applyCodexAuthContextToProvider(
-      stripCodexRuntimeProviderFields(provider),
-      refreshedAuthCtx,
-      codexAccountMode,
-    );
-    const headers = new Headers({ "content-type": "application/json" });
-    applyConfiguredCompactHeaders(headers, refreshedProvider);
-    const selected = await materializeCodexUpstreamAuthAsync(req.headers, refreshedAuthCtx, {
-      admission: args.admission,
-      config,
-      modelId: args.modelId,
-      substituteMainCredential,
-      signal: req.signal,
-      nativeMainRefreshDependencies: options.nativeMainRefreshDependencies,
-    });
-    for (const name of FORWARD_HEADERS) {
-      const value = selected.get(name);
-      if (value !== null) headers.set(name, value);
-    }
-    const override = (refreshedProvider as { _codexAccountOverride?: { accessToken: string; chatgptAccountId: string } })._codexAccountOverride;
-    if (override) {
-      headers.set("authorization", `Bearer ${override.accessToken}`);
-      headers.set("chatgpt-account-id", override.chatgptAccountId);
-    }
-    return { ok: true, authCtx: refreshedAuthCtx, provider: refreshedProvider, headers };
-  } catch (error) {
-    if (isTerminalCompactPoolRefreshFailure(error)) {
-      return { ok: false, quarantine: true, response: reauthResponse() };
-    }
-    if (req.signal.aborted) {
-      return { ok: false, quarantine: false, response: clientCancelledResponse() };
-    }
-    // See the core counterpart: a policy refusal raised after a successful refresh maps like
-    // the admission path — a reset-bound 429, never a 503 mislabeled as a refresh failure.
-    const policyResponse = mapCodexAuthContextErrorToResponse(error, {
-      now: Date.now(),
-      accountSelector: args.codexAccountNamespace,
-    });
-    if (policyResponse) return { ok: false, quarantine: false, response: policyResponse };
-    return {
-      ok: false,
-      quarantine: false,
-      response: poolCredentialRefreshIncompleteResponse({
-        authCtx,
-        config,
-        accountSelector: args.codexAccountNamespace,
-      }),
-    };
-  }
-}
-
-
-
-/**
- * Resolve one eligible pool account other than `excludeAccountId`, and build everything
- * the alternate send needs. Returns null when no alternate exists or construction fails,
- * in which case the caller keeps the first account's rejection intact.
- *
- * Mirrors the auth resolution the native compact branch already does for the first
- * account, so the alternate is built the same way rather than through a second,
- * divergent path.
- */
-async function resolveAlternateCompactContext(args: {
-  req: Request;
-  config: OcxConfig;
-  route: { provider: OcxProviderConfig; codexAccountMode?: CodexAccountMode };
-  selectedModelId: string | undefined;
-  nativeBlue?: boolean;
-  serviceTier?: string;
-  excludeAccountId: string | null;
-  turnAdmissionLease?: AdmissionLease;
-  admission?: DataPlaneAdmission;
-}): Promise<{ authCtx: CodexAuthContext; provider: OcxProviderConfig; headers: Headers } | { failure: Response } | null> {
-  const { req, config, route, selectedModelId, excludeAccountId, turnAdmissionLease } = args;
-  if (!route.codexAccountMode || !excludeAccountId) return null;
-  let authCtx: CodexAuthContext | undefined;
-  try {
-    authCtx = await resolveCodexAuthContext(req.headers, config, route.codexAccountMode, {
-      admission: args.admission,
-      serviceTier: args.serviceTier,
-      ...(args.nativeBlue ? { daybreakSelection: { model: selectedModelId, native: true } } : {}),
-      ...(selectedModelId ? { modelId: selectedModelId } : {}),
-      excludeAccountId,
-      requestScopedMainCredential: hasForwardableCodexBearer(req.headers, config),
-      beginCodexAccountSelection: codexAccountSelectionForTurn(turnAdmissionLease),
-    });
-    // Caller-owned main has no Pool account id. It is still a valid one-shot alternate after a
-    // stored account fails; resolveCodexAuthContext already prevents returning it when main is the
-    // excluded credential.
-    if (authCtx.accountId === excludeAccountId) return null;
-    const provider = applyCodexAuthContextToProvider(route.provider, authCtx, route.codexAccountMode);
-    const headers = new Headers({ "content-type": "application/json" });
-    applyConfiguredCompactHeaders(headers, provider);
-    const selected = headersForCodexAuthContext(req.headers, authCtx, config, selectedModelId, args.admission);
-    for (const name of FORWARD_HEADERS) {
-      const value = selected.get(name);
-      if (value !== null) headers.set(name, value);
-    }
-    const override = (provider as { _codexAccountOverride?: { accessToken: string; chatgptAccountId: string } })._codexAccountOverride;
-    if (override) {
-      headers.set("authorization", `Bearer ${override.accessToken}`);
-      headers.set("chatgpt-account-id", override.chatgptAccountId);
-    }
-    if (provider.apiKey) headers.set("authorization", `Bearer ${resolveProviderApiKey(provider.apiKey)}`);
-    return { authCtx, provider, headers };
-  } catch (err) {
-    releaseCodexAuthContextProbeLease(authCtx);
-    if (err instanceof CodexInstallationIdUnavailableError) return { failure: formatErrorResponse(503, "server_busy", err.message) };
-    if (err instanceof CodexMainProfileDrainingError) {
-      // The native-main fence can start after account A has already rejected the
-      // request. Treat the now-fenced main profile as no alternate and preserve A's
-      // real rejection instead of replacing it with a synthetic drain response.
-      return null;
-    }
-    // No eligible alternate (all cooled, affinity expired, reauth needed) — the caller
-    // returns the first account's rejection unchanged, which is today's behavior.
-    return null;
-  }
-}
 
 /**
  * Route one `/v1/responses/compact` request: validate the body (rejecting malformed
@@ -467,7 +284,7 @@ export function handleResponsesCompact(
   options: HandleResponsesCompactOptions = {},
 ): Promise<Response> {
   // One replay seal for every send of this logical compact (src/lib/turn-replay-gate.ts).
-  return runInTurnReplayIngress(() => handleResponsesCompactInTurn(req, config, logCtx, turnAdmissionLease, admission, options));
+  return runInTurnReplayIngress(() => withSyntheticReplayRefusalLog(logCtx, () => handleResponsesCompactInTurn(req, config, logCtx, turnAdmissionLease, admission, options)));
 }
 
 async function handleResponsesCompactInTurn(
@@ -1752,7 +1569,7 @@ async function handleResponsesCompactInTurn(
         try {
           // The same logical request carries the original ceiling and spend observer.
           const fallback = await handleResponsesCompact(
-            fallbackReq,
+            markInternalRequestBody(fallbackReq),
             config,
             logCtx,
             turnAdmissionLease,
@@ -1836,7 +1653,7 @@ async function handleResponsesCompactInTurn(
       headers: internalHeaders,
       body: JSON.stringify(internalBody),
     });
-    linkRequestSessionLane(req, internalReq);
+    linkRequestSessionLane(req, markInternalRequestBody(internalReq));
     // The routed compaction turn is a handoff inside the same logical request, so it draws the
     // REMAINDER. Minting here is what let a native attempt spend three sends and the routed
     // fallback spend four more.

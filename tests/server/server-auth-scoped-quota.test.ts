@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
+import { MAIN_CODEX_ACCOUNT_ID } from "../../src/codex/main-account";
+import { managementHeaders } from "../helpers/server-auth-fixture";
+import { getRequestLogEntries } from "../../src/server/request-log";
 import { saveCodexAccountCredential } from "../../src/codex/account-store";
 import { clearAccountNeedsReauth, clearAccountQuota, getAccountQuota, isAccountNeedsReauth } from "../../src/codex/auth-api";
 import { loadConfig } from "../../src/config";
@@ -18,6 +21,7 @@ import {
 } from "../helpers/pool-retry-harness";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
 import { SERVER_BUDGET_MS } from "../helpers/test-budget";
+import { watchdogMs } from "../helpers/ci-watchdog";
 
 const previousApiToken = process.env.OPENCODEX_API_AUTH_TOKEN;
 const previousOpencodexHome = process.env.OPENCODEX_HOME;
@@ -90,6 +94,72 @@ afterEach(() => {
 });
 
 describe("server local API auth", () => {
+  test("manual main selection uses a keyring caller on Responses, compact, and WebSocket", async () => {
+    const harness = await startPoolRetryHarness(async (_accountId, request) => {
+      const body = await request.clone().json().catch(() => ({})) as { stream?: unknown };
+      return body.stream === true
+        ? new Response(
+            'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_caller_main_ws","status":"completed","output":[]}}\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : Response.json({ id: "resp_caller_main", object: "response", status: "completed", output: [] });
+    }, {
+      activeAccountId: MAIN_CODEX_ACCOUNT_ID,
+      websockets: true,
+      ownedServiceHome: true,
+    });
+    const callerHeaders = {
+      authorization: "Bearer caller-keyring-token",
+      "chatgpt-account-id": "caller-keyring-account",
+    };
+    const select = await originalGlobalFetch(new URL("/api/codex-auth/active", harness.server.url), {
+      method: "PUT",
+      headers: managementHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify({ accountId: MAIN_CODEX_ACCOUNT_ID }),
+    });
+    expect(select.status).toBe(200);
+
+    const wsUrl = new URL("/v1/responses", harness.server.url);
+    wsUrl.protocol = "ws:";
+    let ws: WebSocket | undefined;
+    try {
+      expect((await harness.request({ model: "gpt-test", headers: callerHeaders })).status).toBe(200);
+      expect((await harness.request({ model: "gpt-test", path: "/v1/responses/compact", headers: callerHeaders })).status).toBe(200);
+      ws = new WebSocket(wsUrl, { headers: callerHeaders } as unknown as string[]);
+      await new Promise<void>((resolve, reject) => {
+        const frames: string[] = [];
+        const timer = setTimeout(() => reject(new Error(`caller main websocket timeout: ${frames.join(" | ")}`)), watchdogMs(5_000));
+        ws!.addEventListener("open", () => {
+          ws!.send(JSON.stringify({ type: "response.create", model: "gpt-test", input: "hello" }));
+        }, { once: true });
+        ws!.addEventListener("message", event => {
+          const frame = String(event.data);
+          frames.push(frame);
+          if (!frame.includes("response.completed")) return;
+          clearTimeout(timer);
+          resolve();
+        });
+        ws!.addEventListener("error", () => reject(new Error("caller main websocket failed")), { once: true });
+      });
+
+      expect(harness.dispatches).toEqual([
+        "caller-keyring-account",
+        "caller-keyring-account",
+        "caller-keyring-account",
+      ]);
+      expect(getRequestLogEntries().slice(-3).map(entry => entry.accountLogLabel))
+        .toEqual([undefined, undefined, undefined]);
+      const active = await originalGlobalFetch(new URL("/api/codex-auth/active", harness.server.url), {
+        headers: managementHeaders(),
+      }).then(response => response.json()) as { activeCodexAccountId?: string; pinnedAccountId?: string | null };
+      expect(active.activeCodexAccountId).toBe(MAIN_CODEX_ACCOUNT_ID);
+      expect(active.pinnedAccountId).toBe(MAIN_CODEX_ACCOUNT_ID);
+    } finally {
+      ws?.close();
+      await stopPoolRetryHarness(harness);
+    }
+  }, { timeout: SERVER_BUDGET_MS });
+
   test("strong-session 403 is returned without rotating or marking pool accounts", async () => {
     const body = JSON.stringify({ error: { code: "daybreak_red_strong_session_required" } });
     const harness = await startPoolRetryHarness(() => new Response(body, { status: 403, headers: { "content-type": "application/json" } }));

@@ -48,6 +48,7 @@ const WORKER_ENTRIES: Record<string, string> = {
   "cli-update-worker": join(repoRoot, "src", "codex", "cli-update-worker.ts"),
   "request-history-rebuild-worker": join(repoRoot, "src", "routing", "history", "rebuild-worker.ts"),
   "usage-compaction-worker": join(repoRoot, "src", "usage", "compaction-worker.ts"),
+  "usage-ledger-compaction-worker": join(repoRoot, "src", "usage", "ledger-compaction-worker.ts"),
   "windows-native-principal-worker": join(repoRoot, "src", "lib", "windows-native-principal-worker.ts"),
 };
 const workerBundles: Record<string, string> = {};
@@ -64,7 +65,7 @@ for (const [key, entry] of Object.entries(WORKER_ENTRIES)) {
 // Override only the compiler's view. The tracked placeholder can be open in a
 // source process or another target's build for the entire compile.
 await Bun.build({
-  entrypoints: [join(repoRoot, "src", "cli", "index.ts")],
+  entrypoints: [join(repoRoot, "src", "cli", "standalone-entry.ts")],
   target: "bun",
   files: {
     [join(repoRoot, "src", "generated", "compatibility-embedded.gen.ts")]:

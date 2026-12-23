@@ -23,6 +23,8 @@ export interface PreparedCodexWsRequest {
   canonical: boolean;
   /** Original per-frame identity metadata, before handshake headers are projected. */
   frameTurnMetadata?: unknown;
+  /** The body is a complete streaming create without connection-bound state, so HTTP/SSE can carry it. */
+  replayableOverHttp: boolean;
   /** The request's model id, when the body names one: a model the relayed metadata may report. */
   model?: string;
 }
@@ -96,7 +98,10 @@ export function prepareCodexWsRequest(url: string, init: RequestInit): PreparedC
         ? headers["openai-beta"]
         : `${headers["openai-beta"]}, ${WS_BETA}`
       : WS_BETA;
-    return { frameText, headers, httpInit, canonical, frameTurnMetadata, serviceTier: body.service_tier,
+    const replayableOverHttp = parsed.stream === true && parsed.background !== true
+      && parsed.previous_response_id == null && parsed.conversation == null
+      && !Object.hasOwn(parsed, "stream_id") && !Object.hasOwn(parsed, "generate");
+    return { frameText, headers, httpInit, canonical, frameTurnMetadata, replayableOverHttp, serviceTier: body.service_tier,
       ...(typeof body.model === "string" ? { model: body.model } : {}) };
   } catch {
     return null;
