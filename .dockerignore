@@ -1,5 +1,7 @@
 **
 
+# Only a bind mount reads it, for the image id. No COPY includes it.
+!Dockerfile
 !package.json
 !.npmignore
 !bun.lock
@@ -14,6 +16,11 @@
 .git/**
 !.git/index
 !.git/HEAD
+
+!data/
+data/**
+!data/providers/
+!data/providers/*.json
 
 !src/
 !src/**
@@ -44,9 +51,11 @@ gui/.vite/
 !assets/claude-code-models.gif
 !assets/codex-app-picker.png
 !assets/sponsors/
-!assets/sponsors/orcarouter.png
-!assets/sponsors/tokenlab-light.png
-!assets/sponsors/tokenlab-dark.png
+!assets/sponsors/cometapi-light.png
+!assets/sponsors/cometapi-dark.png
+!skills/
+!skills/ocx/
+!skills/ocx/**
 !README.md
 !SPONSORS.md
 !AGENTS_INSTALL.md
@@ -62,5 +71,33 @@ gui/.vite/
 !native/ocx-child/Cargo.lock
 !native/ocx-child/src/
 !native/ocx-child/src/**
+!native/ocx-child/tests/
+!native/ocx-child/tests/link_websocket.rs
+!native/ocx-acp/
+!native/ocx-acp/Cargo.toml
+!native/ocx-acp/Cargo.lock
+!native/ocx-acp/build.rs
+!native/ocx-acp/src/
+!native/ocx-acp/src/**
+!native/goat2/
+!native/goat2/Cargo.toml
+!native/goat2/LICENSE
+!native/goat2/LICENSES/
+!native/goat2/LICENSES/**
+!native/goat2/NOTICE
+!native/goat2/PROVENANCE.md
+!native/goat2/crates/
+!native/goat2/crates/goat2-secret-redaction/
+!native/goat2/crates/goat2-secret-redaction/Cargo.toml
+!native/goat2/crates/goat2-secret-redaction/src/
+!native/goat2/crates/goat2-secret-redaction/src/**
+!native/goat2/crates/goat2-usage/
+!native/goat2/crates/goat2-usage/Cargo.toml
+!native/goat2/crates/goat2-usage/src/
+!native/goat2/crates/goat2-usage/src/**
+!native/goat2/packages/
+!native/goat2/packages/secret-redaction/
+!native/goat2/packages/secret-redaction/fixtures.json
+!native/goat2/packages/secret-redaction/rules.json
 
 **/*.log

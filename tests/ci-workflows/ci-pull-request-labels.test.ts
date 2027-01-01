@@ -1,5 +1,5 @@
 /**
- * The ci:full label on a pull request.
+ * Opt-in labels on a pull request: ci:full, ci:train and ci:no-reuse.
  *
  * scripts/ci/pull-request-labels.sh reads the labels when it runs, because "Re-run all jobs" repeats
  * the original event with the labels it had then. The script runs here against a fake gh that returns
@@ -48,18 +48,23 @@ function read(pages: string, options: { event?: string; number?: string; status?
 const page = (...names: string[]): string => JSON.stringify(names.map(name => ({ name, color: "ffffff" })));
 
 describe.skipIf(cannotRun)("reading the labels", () => {
-  test("only ci:full selects the full Ubuntu lane", () => {
-    expect(read(page("bug", "ci:windows", "ci:macos")).values).toEqual({ full: "false" });
-    expect(read(page("ci:macos", "ci:full", "ci:windows")).values).toEqual({ full: "true" });
-    expect(read("[]").values).toEqual({ full: "false" });
+  test("each label asks for its own lane", () => {
+    expect(read(page("bug")).values).toEqual({ full: "false", train: "false", no_reuse: "false" });
+    expect(read(page("ci:full")).values).toEqual({ full: "true", train: "false", no_reuse: "false" });
+    expect(read(page("ci:train")).values).toEqual({ full: "false", train: "true", no_reuse: "false" });
+    expect(read(page("bug", "ci:no-reuse")).values).toEqual({ full: "false", train: "false", no_reuse: "true" });
+    // Pull requests have no platform lanes, so the retired platform labels ask for nothing.
+    expect(read(page("ci:macos", "ci:windows")).values).toEqual({ full: "false", train: "false", no_reuse: "false" });
+    expect(read(page("ci:macos", "ci:full", "ci:windows", "ci:train", "ci:no-reuse")).values).toEqual({ full: "true", train: "true", no_reuse: "true" });
+    expect(read("[]").values).toEqual({ full: "false", train: "false", no_reuse: "false" });
   }, SPAWN_BUDGET_MS);
 
   test("a label on a later page counts, and a similar name does not", () => {
     const many = Array.from({ length: 100 }, (_, index) => `label-${index}`);
-    const result = read(page(...many) + page("ci:full"));
-    expect(result.values.full).toBe("true");
+    const result = read(page(...many) + page("ci:train"));
+    expect(result.values.train).toBe("true");
     expect(result.arguments).toContain("--paginate repos/owner/repo/issues/12/labels?per_page=100");
-    expect(read(page("ci:full-later", "not ci:full", "CI:FULL")).values).toEqual({ full: "false" });
+    expect(read(page("ci:full-later", "not ci:full", "CI:TRAIN", "ci:train-x", "ci:no-reuse-x")).values).toEqual({ full: "false", train: "false", no_reuse: "false" });
   }, SPAWN_BUDGET_MS);
 
   test.each([
@@ -75,24 +80,26 @@ describe.skipIf(cannotRun)("reading the labels", () => {
     expect(result.values).toEqual({});
   }, SPAWN_BUDGET_MS);
 
-  test("the final comparison checks whether ci:full was added or removed", () => {
-    const same = read(page("bug", "ci:windows", "ci:macos"), { unchanged: "false" });
+  test("the comparison at the end of a run fails on any difference, and on a reading that is missing", () => {
+    const unchanged = "full=false train=true no_reuse=false";
+    const same = read(page("bug", "ci:train", "ci:windows", "ci:macos"), { unchanged });
     expect(same.status, same.output).toBe(0);
     expect(same.values).toEqual({});
-    for (const [labels, unchanged] of [[page("ci:full"), "false"], [page("bug"), "true"]] as const) {
+    // A label added during the run, one removed, and one replaced by another.
+    for (const labels of [page("ci:train", "ci:full"), page("ci:train", "ci:no-reuse"), page("bug"), page("ci:full")]) {
       const result = read(labels, { unchanged });
       expect(result.status).toBe(1);
-      expect(result.output).toContain("The ci:full label changed during this run");
+      expect(result.output).toContain("The labels changed after this run had read them");
     }
     // Skipped or failed jobs leave their outputs empty.
-    for (const broken of ["", "full=true"]) expect(read("[]", { unchanged: broken }).status).toBe(1);
-    expect(read(page("ci:full"), { unchanged: "true", status: 1 }).status).not.toBe(0);
+    for (const broken of ["", "full= train= no_reuse=", "full=true", "full=false train=false windows=false macos=false no_reuse=false"]) expect(read("[]", { unchanged: broken }).status).toBe(1);
+    expect(read(page("ci:train"), { unchanged, status: 1 }).status).not.toBe(0);
   }, SPAWN_BUDGET_MS);
 
   test("other events ask for nothing and call no API", () => {
     const result = read(page("ci:full"), { event: "workflow_dispatch", number: "" });
     expect(result.status).toBe(0);
-    expect(result.values).toEqual({ full: "false" });
+    expect(result.values).toEqual({ full: "false", train: "false", no_reuse: "false" });
     expect(result.arguments).toBe("");
   }, SPAWN_BUDGET_MS);
 });
@@ -106,7 +113,7 @@ const ci = Bun.YAML.parse(readFileSync(repoPath(".github", "workflows", "ci.yml"
 
 describe("ci.yml", () => {
   test("a label change starts no run of its own, and no job looks at the draft state", () => {
-    // pr-ci-labels.yml restarts the run only when ci:full changes.
+    // pr-ci-labels.yml restarts the run for the three CI labels. Any other label would only cancel it.
     expect([...(ci.on.pull_request.types ?? [])].sort()).toEqual(["opened", "reopened", "synchronize"]);
     // The readiness gate marks a pull request ready with GITHUB_TOKEN, which starts no workflow, so a
     // job skipped on a draft would never run.
@@ -121,7 +128,9 @@ describe("ci.yml", () => {
     expect(step?.env).toEqual({
       EVENT_NAME: "${{ github.event_name }}", PR_NUMBER: "${{ github.event.pull_request.number }}", GH_TOKEN: "${{ github.token }}",
     });
-    expect(ci.jobs.changes?.outputs?.want_full).toBe("${{ steps.labels.outputs.full }}");
+    expect(ci.jobs.changes?.outputs?.want_train).toBe("${{ steps.labels.outputs.train }}");
+    expect(ci.jobs.changes?.outputs?.want_windows).toBeUndefined();
+    expect(ci.jobs.changes?.outputs?.want_macos).toBeUndefined();
   });
 
   test("the aggregate reads the labels again after its other checks", () => {
@@ -130,7 +139,10 @@ describe("ci.yml", () => {
     const last = steps.at(-1)!;
     expect(last.run).toBe('bash scripts/ci/pull-request-labels.sh --unchanged "$USED"');
     expect(last.if).toBe("github.event_name == 'pull_request'");
-    expect(last.env?.USED).toBe("${{ needs.changes.outputs.want_full }}");
+    expect(last.env?.USED).toBe(["full", "train", "no_reuse"].map(lane => `${lane}=\${{ needs.changes.outputs.want_${lane} }}`).join(" "));
+    expect(ci.jobs.changes?.outputs?.want_full).toBe("${{ steps.labels.outputs.full }}");
+    expect(ci.jobs.changes?.outputs?.want_train).toBe("${{ steps.labels.outputs.train }}");
+    expect(ci.jobs.changes?.outputs?.want_no_reuse).toBe("${{ steps.labels.outputs.no_reuse }}");
     expect(job.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
   });
 
@@ -139,25 +151,26 @@ describe("ci.yml", () => {
     const scope = steps.findIndex(step => step.id === "scope");
     expect(steps.findIndex(step => step.id === "labels")).toBeLessThan(scope);
     // Actions evaluates && and || on strings the way JavaScript does.
-    const scopeOf = (event_name: string, label: string, paths: string): string => {
+    const scopeOf = (event_name: string, label: string, paths: string, train = "false"): string => {
       const expression = steps[scope]!.env!.CI_SCOPE!.replace(/^\$\{\{|\}\}$/g, "");
       return new Function("github", "steps", "return (" + expression + ");")(
         { event_name, event: { inputs: { lane: "all" } } },
-        { labels: { outputs: { full: label } }, filter: { outputs: { ci: paths } } },
+        { labels: { outputs: { full: label, train } }, filter: { outputs: { ci: paths } } },
       ) as string;
     };
     expect(scopeOf("pull_request", "true", "false")).toBe("true");
+    expect(scopeOf("pull_request", "false", "false", "true")).toBe("true");
     expect(scopeOf("pull_request", "false", "false")).toBe("false");
     expect(scopeOf("pull_request", "false", "true")).toBe("true");
     expect(scopeOf("workflow_dispatch", "false", "false")).toBe("true");
     // A broken filter output still reaches the validation instead of reading as false.
     expect(scopeOf("pull_request", "false", "")).toBe("");
-    expect(ci.jobs.test?.if).toBe("github.event_name != 'pull_request' || (needs.changes.outputs.ci == 'true' && needs.changes.outputs.fast != 'true')");
+    expect(ci.jobs.test?.if).toBe("github.event_name != 'pull_request' || (needs.changes.outputs.ci == 'true' && needs.changes.outputs.fast != 'true' && needs.changes.outputs.run_test != 'false')");
   });
 
   test("the requested platform jobs gain no permission", () => {
     expect(ci.permissions).toEqual({ contents: "read" });
-    expect(ci.jobs.changes?.permissions).toEqual({ contents: "read", "pull-requests": "read" });
+    expect(ci.jobs.changes?.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     for (const name of ["platform-windows", "platform-macos"]) expect(ci.jobs[name]?.permissions).toBeUndefined();
   });
 });

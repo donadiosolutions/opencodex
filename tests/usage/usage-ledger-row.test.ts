@@ -84,7 +84,6 @@ test("dropped attempts are counted, and every total stays that of the full reque
   const sends = (legs: readonly PersistedUsageAttempt[]) => legs.reduce((sum, leg) => sum + leg.sendCount, 0);
   expect(sends(row.attempts!) + row.droppedAttempts!.reduce((sum, group) => sum + group.sends, 0)).toBe(sends(attempts));
   expect(row.droppedAttempts!.some(group => group.costUnknown)).toBe(false);
-  // Every paid attempt and the newest of each target are still there.
   expect(row.attempts!.filter(leg => leg.usage).map(leg => leg.ordinal)).toEqual([1, 9_002, 9_004]);
   expect(new Set(row.attempts!.map(leg => `${leg.provider}/${leg.model}`)).size).toBe(3);
 
@@ -199,7 +198,26 @@ test("if paid attempts have to go, tokens and attempts stay exact for every filt
   const row = stored(full);
   expect(row.droppedAttempts!.some(group => group.costUnknown)).toBe(true);
   expect(row.droppedAttempts!.some(group => group.missing)).toBe(false);
-  expect(reports(row)).toEqual(reports(full));
+  const compactReports = reports(row);
+  const fullReports = reports(full);
+  const coverage = (views: typeof compactReports) => views.map((view: { summary: { breakdownRequests: number; nonReadInputRequests: number; nonReadInputTokens: number } }) => {
+    const { breakdownRequests, nonReadInputRequests, nonReadInputTokens } = view.summary;
+    return { breakdownRequests, nonReadInputRequests, nonReadInputTokens };
+  });
+  // Folding shares the normalization-loss marker, so the new full-breakdown coverage is conservative.
+  expect(coverage(compactReports)).toEqual(Array.from({ length: 5 }, () => ({ breakdownRequests: 0, nonReadInputRequests: 0, nonReadInputTokens: 0 })));
+  expect(coverage(fullReports)).toEqual([
+    { breakdownRequests: 0, nonReadInputRequests: 0, nonReadInputTokens: 0 },
+    { breakdownRequests: 0, nonReadInputRequests: 0, nonReadInputTokens: 0 },
+    { breakdownRequests: 0, nonReadInputRequests: 0, nonReadInputTokens: 0 },
+    { breakdownRequests: 1, nonReadInputRequests: 0, nonReadInputTokens: 0 },
+    { breakdownRequests: 1, nonReadInputRequests: 1, nonReadInputTokens: 400_000 },
+  ]);
+  const originalFields = (views: typeof compactReports) => views.map((view: { summary: Record<string, unknown> }) => {
+    const { breakdownRequests: _breakdown, nonReadInputRequests: _requests, nonReadInputTokens: _tokens, ...summary } = view.summary;
+    return { ...view, summary };
+  });
+  expect(originalFields(compactReports)).toEqual(originalFields(fullReports));
   // One whose speed cannot be measured only ever stands for others like it.
   const durations = new Map(attempts.map(leg => [leg.ordinal, leg.durationMs]));
   for (const leg of row.attempts!) if (leg.merged && durations.get(leg.ordinal) === 0) expect(leg.merged.durationMs).toBe(0);

@@ -178,7 +178,6 @@ describe("native Ultrafast catalog projection", () => {
   });
 
   test.each(ULTRAFAST_MODELS)("%s ownership comes from provenance, never from matching text", slug => {
-    // An operator may have written the generated descriptor verbatim before this switch existed.
     const handWritten = nativeRow(slug, {
       service_tiers: [fastTier("2x speed, increased usage"), { ...ULTRAFAST }], additional_speed_tiers: ["fast", "ultrafast"],
     });
@@ -193,7 +192,7 @@ describe("native Ultrafast catalog projection", () => {
     applyNativeUltraFastTier(on, false);
     expect(on.service_tiers).toEqual(off.service_tiers);
     // Only the field the switch filled is withdrawn when the operator supplied the other.
-    const speedsOnly = nativeRow("gpt-6.1-sol", { additional_speed_tiers: ["fast", "ultrafast"] });
+    const speedsOnly = nativeRow(slug, { additional_speed_tiers: ["fast", "ultrafast"] });
     const claimed = structuredClone(speedsOnly);
     applyNativeUltraFastTier(claimed, true);
     expect(claimed.opencodex_generated_service_tiers).toEqual(["service_tiers"]);
@@ -298,10 +297,6 @@ for (const writer of ["retained-sync", "convergence"] as const) {
   }, SPAWN_BUDGET_MS);
 }
 
-/**
- * The picker choice is only useful if the request carries it. Drive the real Responses
- * handler to the canonical ChatGPT backend and read the outbound body.
- */
 describe("an Ultrafast request on the native route", () => {
   const originalFetch = globalThis.fetch;
   const previousHomes = { ocx: process.env.OPENCODEX_HOME, codex: process.env.CODEX_HOME };

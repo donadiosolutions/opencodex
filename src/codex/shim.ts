@@ -45,7 +45,7 @@ import {
   type UnixShimProbeResult,
 } from "./shim-probe";
 import { tryAcquireShimRestoreLock } from "./shim-restore-lock";
-import { refreshAdmittedWindowsShims, refreshObsoleteWindowsShim } from "./shim-windows-refresh";
+import { partitionObsoleteWindowsShimsForRefresh, refreshAdmittedWindowsShims, refreshObsoleteWindowsShim } from "./shim-windows-refresh";
 import {
   isWindowsInteropDir,
   isExecutableCodexCandidate,
@@ -67,6 +67,7 @@ import {
   legacyShimManualRestoreMessage,
   setLegacyShimMutationGuard,
 } from "./shim-legacy-record";
+import { clientWriteRefusal } from "../features/kill-switches";
 
 export { buildUnixCodexShim, buildWindowsCodexShim, buildWindowsPowerShellCodexShim } from "./shim-templates";
 export { isVersionManagerOwnedCodexPath } from "./shim-fingerprint";
@@ -220,13 +221,6 @@ function backupPathFor(path: string): string {
   return legacyShimBackupPath(path);
 }
 
-/**
- * Why auto-restore refused, in the operator's own terms. Auto-restore used to
- * return a bare `{ status: "ineligible" }`, and the CLI warns only when a
- * message is present, so `ocx start`, `ocx ensure`, and `ocx service repair` all
- * reported success while routing quietly stayed native (#2412, the cause behind
- * the misleading green status in #2411).
- */
 function destroyedShimMessage(file: ShimFileState): string {
   const wrapper = existsSync(file.wrapperPath)
     ? stableShimPathProbe(file.wrapperPath)?.prefix.includes(SHIM_MARKER) ? "present but unusable" : "present but not an opencodex shim"
@@ -1003,6 +997,8 @@ function installCodexShimFromState(options: InstallCodexShimInternalOptions, exi
 }
 
 export function installCodexShim(deps: RuntimePreflightDeps = {}): { installed: boolean; message: string; refused?: boolean; runnable?: boolean } {
+  const off = clientWriteRefusal();
+  if (off) return { installed: false, refused: true, message: off };
   if (process.platform !== "win32") return installUnixOverlay(findCodexOnPath, lastCodexDiscoveryError);
   const gate = beginCodexCliSelectionParentWrite();
   if (!gate.entered) return { installed: false, refused: true, message: "codex_cli_selection_busy" };
@@ -1033,6 +1029,8 @@ export async function uninstallCodexShimAsync(): Promise<ReturnType<typeof unins
 }
 
 export function autoRestoreCodexShim(options: Parameters<typeof autoRestoreWindowsCodexShim>[0]): CodexShimAutoRestoreResult {
+  const off = clientWriteRefusal();
+  if (off) return { status: "deferred", message: off };
   if (process.platform !== "win32") return autoRestoreUnixOverlay(options);
   const gate = beginCodexCliSelectionParentWrite();
   if (!gate.entered) return { status: "deferred", message: "codex_cli_selection_busy" };
@@ -1042,8 +1040,8 @@ export function autoRestoreCodexShim(options: Parameters<typeof autoRestoreWindo
 
 function autoRestoreWindowsCodexShim(options: RuntimePreflightDeps & {
   enabled: () => boolean;
+  env?: Readonly<Record<string, string | undefined>>;
   stabilitySleep?: (ms: number) => void;
-  /** Narrow deterministic seam used to hold the interprocess lock in tests. */
   afterRestoreLockAcquired?: () => void;
   /** Narrow deterministic seam for stale-lock compare-and-delete tests. */
   beforeStaleRestoreLockDelete?: () => void;
@@ -1124,6 +1122,8 @@ function autoRestoreWindowsCodexShim(options: RuntimePreflightDeps & {
   try {
     options.afterRestoreLockAcquired?.();
     (options.stabilitySleep ?? Bun.sleepSync)(CODEX_SHIM_REPLACEMENT_STABLE_MS);
+    const off = clientWriteRefusal();
+    if (off) return { status: "deferred", message: off };
     if (obsoleteShimProbes.size > 0) {
       for (const [path, firstProbe] of obsoleteShimProbes) {
         const secondProbe = stableShimPathProbe(path);
@@ -1137,8 +1137,18 @@ function autoRestoreWindowsCodexShim(options: RuntimePreflightDeps & {
         const realFor = (path: string) => { const file = files.find(entry => entry.wrapperPath === path)!; return file.realPath ?? file.backupPath; };
         const release = setLegacyShimMutationGuard(recheck);
         try {
-          return refreshAdmittedWindowsShims(obsoleteShimProbes, currentShimProbes, path => windowsShimContent(path, realFor(path), runtime))
-            ? { status: "restored", message: `Upgraded Codex autostart shim at ${[...obsoleteShimProbes.keys()].join(", ")}.` } : { status: "deferred" };
+          const { refreshable, deferredBatch } = partitionObsoleteWindowsShimsForRefresh(obsoleteShimProbes, options.env);
+          if (deferredBatch.size > 0) {
+            if (refreshable.size > 0) {
+              refreshAdmittedWindowsShims(refreshable, currentShimProbes, path => windowsShimContent(path, realFor(path), runtime));
+            }
+            return {
+              status: "deferred",
+              message: "Skipped refreshing codex.cmd while invoked from codex.cmd; run 'ocx codex-shim install' or another ocx command to refresh it.",
+            };
+          }
+          return refreshAdmittedWindowsShims(refreshable, currentShimProbes, path => windowsShimContent(path, realFor(path), runtime))
+            ? { status: "restored", message: `Upgraded Codex autostart shim at ${[...refreshable.keys()].join(", ")}.` } : { status: "deferred" };
         } finally { release(); }
       }
       const result = refreshObsoleteUnixShims(files);

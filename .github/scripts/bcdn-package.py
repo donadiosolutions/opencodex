@@ -29,6 +29,8 @@ with tarfile.open(archive, 'r:gz') as package:
         data = package.extractfile(member).read()
         files[member.name] = {'path': member.name, 'sha256': hashlib.sha256(data).hexdigest(),
                               'size': len(data), 'mode': member.mode & 0o777}
+        if member.name == 'package/update-contract.json' and data != prepared.with_name('update-contract.json').read_bytes():
+            raise ValueError('Package update contract differs from prepared source')
         if member.name == 'package/package.json':
             metadata = json.loads(data)
         if member.name == 'package/src/generated/compatibility-version.json' and data != manifest_bytes:
@@ -38,7 +40,9 @@ required = ['package.json', 'gui/dist/index.html', 'bin/ocx.mjs', 'bin/package-m
             'src/generated/compatibility-version.json', 'README.md', 'LICENSE', 'AGENTS_INSTALL.md',
             'native/remote-workspace-helper/Cargo.toml', 'native/remote-workspace-helper/Cargo.lock',
             'native/ocx-child/Cargo.toml', 'native/ocx-child/Cargo.lock',
-            'native/ocx-child/src/lib.rs', 'native/ocx-child/src/main.rs']
+            'native/ocx-child/src/lib.rs', 'native/ocx-child/src/main.rs',
+            'native/ocx-child/tests/link_websocket.rs', 'native/ocx-acp/Cargo.toml', 'native/ocx-acp/build.rs',
+            'native/goat2/Cargo.toml', 'native/goat2/NOTICE', 'skills/ocx/SKILL.md', 'update-contract.json']
 if any(f'package/{name}' not in files for name in required):
     raise ValueError('Missing required package files')
 if metadata['name'] != '@bitkyc08/opencodex' or not re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', metadata['version']):
@@ -48,14 +52,19 @@ if metadata.get('bin') != {'ocx': './bin/ocx.mjs', 'opencodex': './bin/ocx.mjs'}
 if files['package/bin/ocx.mjs']['mode'] != 0o755:
     raise ValueError('Package launcher must be executable')
 for path, hash_value in expected.items():
-    if path.startswith('src/') or path == 'package.json':
+    if path.startswith(('src/', 'data/providers/')) or path == 'package.json':
         if files.get(f'package/{path}', {}).get('sha256') != hash_value:
             raise ValueError(f'Package differs from selected source: {path}')
 actual_src = {name.removeprefix('package/') for name in files if name.startswith('package/src/')}
 if actual_src != {name for name in expected if name.startswith('src/')} | {'src/generated/compatibility-version.json'}:
     raise ValueError('Unexpected package source inventory')
 allowed_roots = {'bin', 'src', 'gui', 'assets', 'native', 'README.md', 'SPONSORS.md',
-                 'AGENTS_INSTALL.md', 'LICENSE', 'package.json'}
+                 'AGENTS_INSTALL.md', 'LICENSE', 'package.json', 'data', 'skills', 'update-contract.json'}
+for name in files:
+    if name.startswith('package/data/') and name.removeprefix('package/') not in expected:
+        raise ValueError('Unexpected provider data')
+    if name.startswith('package/skills/') and not name.startswith('package/skills/ocx/'):
+        raise ValueError('Unexpected skill')
 if any(name.split('/')[1] not in allowed_roots for name in files):
     raise ValueError('Unexpected repository-only package input')
 result = {'schema_version': 1, 'package_name': metadata['name'], 'package_version': metadata['version'],

@@ -74,6 +74,7 @@ jobs:
       contents: read
     outputs:
       manifest_sha256: ${{ steps.manifest.outputs.sha256 }}
+      contract_sha256: ${{ steps.manifest.outputs.contract_sha256 }}
     steps:
       - name: Recheck actors before source checkout
         uses: actions/github-script@d746ffe35508b1917358783b479e04febd2b8f71 # v9.0.0
@@ -115,6 +116,14 @@ jobs:
           "$RUNNER_TEMP/bcdn-image-tools/bun" trusted/scripts/generate-compatibility-version.ts selected prepared/compatibility-version.json
           "$RUNNER_TEMP/bcdn-image-tools/bun" trusted/docker/verify-compatibility.ts selected prepared/compatibility-version.json
           cp trusted/docker/verify-compatibility.ts prepared/verify-compatibility.ts
+          cmp trusted/src/state/formats.ts selected/src/state/formats.ts
+          "$RUNNER_TEMP/bcdn-image-tools/bun" -e '
+            import { buildUpdateContract } from "./trusted/scripts/update-contract.ts";
+            const { version } = await Bun.file("selected/package.json").json();
+            const contract = buildUpdateContract({ version, buildSha: process.env.SOURCE_SHA });
+            await Bun.write("prepared/update-contract.json", JSON.stringify(contract, null, 2) + "\n");
+          '
+          printf 'contract_sha256=%s\n' "$(sha256sum prepared/update-contract.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf 'sha256=%s\n' "$(sha256sum prepared/compatibility-version.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Transfer prepared data
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -165,11 +174,13 @@ jobs:
         shell: bash
         env:
           EXPECTED_MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          EXPECTED_CONTRACT_SHA256: ${{ needs.prepare.outputs.contract_sha256 }}
         run: |
           set -euo pipefail
           test "$(git -C trusted rev-parse HEAD)" = "${{ github.workflow_sha }}"
           printf '%s  %s\n' "$EXPECTED_MANIFEST_SHA256" prepared/compatibility-version.json | sha256sum -c -
           cmp trusted/docker/verify-compatibility.ts prepared/verify-compatibility.ts
+          printf '%s  %s\n' "$EXPECTED_CONTRACT_SHA256" prepared/update-contract.json | sha256sum -c -
           bash trusted/.github/scripts/bcdn-image-tools.sh buildx
           bash trusted/.github/scripts/bcdn-image-tools.sh cosign
           docker buildx create --name bcdn-image --driver docker-container --driver-opt image=moby/buildkit@sha256:de10faf919fc71ba4eb1dd7bd6449566d012b0c9436b1c61bfee21d621b009aa --use

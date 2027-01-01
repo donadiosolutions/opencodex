@@ -130,11 +130,9 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
 
     expect(responseAdmissionCountersForTests().directSpills).toBe(directBefore + 1);
     const snapshot = responseContinuationRetainedStoreSnapshot();
-    // Both small entries stay RESIDENT (evictable); the big entry is a stub (pinned).
     expect(snapshot.evictableBytes).toBeGreaterThan(0);
     expect(snapshot.pinnedBytes).toBeGreaterThan(0);
     expect(snapshot.bytes).toBeLessThan(4 * 1024);
-    // All three chains still replay — availability is preserved through the spill.
     expect((expandChained("resp_small_1") as { input: unknown[] }).input.length).toBeGreaterThan(1);
     expect((expandChained("resp_small_2") as { input: unknown[] }).input.length).toBeGreaterThan(1);
     expect((expandChained("resp_big") as { input: unknown[] }).input.length).toBeGreaterThan(1);
@@ -145,14 +143,13 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     const directBefore = responseAdmissionCountersForTests().directSpills;
     rememberResponseState({ model: "m", input: "mid" }, completedResponse("resp_fit", "y".repeat(7 * 1024)));
     expect(responseAdmissionCountersForTests().directSpills).toBe(directBefore);
-    // Resident, not a stub: resident bytes are the evictable class.
     expect(responseContinuationRetainedStoreSnapshot().evictableBytes).toBeGreaterThan(0);
     expect((expandChained("resp_fit") as { input: unknown[] }).input.length).toBeGreaterThan(1);
   });
 
   test("admission enforces the real spill envelope at the exact boundary", () => {
     setResponseStateByteCapForTests(1024);
-    // Learn the true envelope (resident encoding + {version, responseId, ...} wrapper).
+    // Learn the true envelope, which excludes snapshot-only indices.
     rememberResponseState({ model: "m", input: "env" }, completedResponse("resp_env", "e".repeat(4096)));
     const dir = responseSpillDirectory();
     const files = readdirSync(dir);
@@ -165,8 +162,7 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     rememberResponseState({ model: "m", input: "env" }, completedResponse("resp_env", "e".repeat(4096)));
     expect(responseAdmissionCountersForTests().directSpills).toBe(directBefore + 1);
     clearResponseStateMemoryForTests();
-    // Cap = envelope - 1: the resident encoding still fits, but the real spill
-    // envelope does not — post-write enforcement must tombstone it.
+    // Cap = envelope - 1: post-write enforcement must tombstone it.
     setResponseSpillPayloadCapForTests(envelope - 1);
     const dropsBefore = responseAdmissionCountersForTests().oversizedDrops;
     rememberResponseState({ model: "m", input: "env" }, completedResponse("resp_env", "e".repeat(4096)));
@@ -191,10 +187,8 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
   test("externally oversized snapshot file is refused before parse", () => {
     const refusalsBefore = responseAdmissionCountersForTests().snapshotOversizedRefusals;
     writeFileSync(join(home, "responses-state.json"), `{"version":2,"states":[${" ".repeat(33 * 1024 * 1024)}]}`);
-    // First store access triggers the lazy load.
     rememberResponseState({ model: "m", input: "x" }, completedResponse("resp_after", "ok"));
     expect(responseAdmissionCountersForTests().snapshotOversizedRefusals).toBe(refusalsBefore + 1);
-    // The store still works: the new entry is present and replays.
     expect((expandChained("resp_after") as { input: unknown[] }).input.length).toBeGreaterThan(1);
   });
 
@@ -205,8 +199,6 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     });
     setResponseSpillPayloadCapForTests(512);
     expect(readResponseSpill("resp_ceiling", ref)).toEqual({ ok: false, reason: "too_large" });
-    // No-read proof: with the file GONE, a read-first implementation would say
-    // "missing"; the ceiling check fires first.
     deleteResponseSpill(ref);
     expect(readResponseSpill("resp_ceiling", ref)).toEqual({ ok: false, reason: "too_large" });
   });
@@ -233,7 +225,6 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     const gen1 = readdirSync(dir);
     expect(gen1.length).toBe(1);
     rememberResponseState({ model: "m", input: "v2" }, completedResponse("resp_ss", "b".repeat(6 * 1024)));
-    // New generation written; old one deferred, not deleted at swap time.
     expect(readdirSync(dir).length).toBe(2);
     await flushResponseState();
     const gen3 = readdirSync(dir);
@@ -338,9 +329,9 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     setResponseStateByteCapForTests(4 * 1024);
     rememberResponseState({ model: "m", input: "a" }, completedResponse("resp_keep_w", "keep"));
     await flushPendingResponseSpillsForTests();
-    // Unlike the sync lane, the queued candidate counts against the RAM cap while it waits,
-    // which demotes "keep" too. Fail only the oversized candidate's write so the case still
-    // proves the tombstone is scoped to the failing generation.
+    // Fail only the oversized candidate's write, so the case proves that the tombstone is scoped
+    // to the failing generation. The queued candidate does not count against the RAM cap while it
+    // waits, so "keep" stays resident as in the sync lane.
     const bigBytes = 8 * 1024;
     setSpillIoForTest({
       write: (fd, bytes) => {
@@ -368,8 +359,6 @@ describe("Responses state admission boundary (oversized direct-spill)", () => {
     const bytesBefore = getStoredResponseBytesForTests();
     rememberResponseState({ model: "m", input: "new" }, completedResponse("resp_swap", "n".repeat(16 * 1024)));
     const bytesAfter = getStoredResponseBytesForTests();
-    // Only the bounded stub replaced the resident: the delta is the stub/resident
-    // metadata difference, nowhere near the 16 KiB candidate.
     expect(bytesAfter).toBeLessThan(bytesBefore + 512);
     // The replacement still replays the NEW (spilled) content.
     const expanded = expandChained("resp_swap") as { input: unknown[] };

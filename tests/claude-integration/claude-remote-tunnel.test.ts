@@ -32,7 +32,7 @@ import {
   type TunnelChildProcess,
 } from "../../src/claude/remote-tunnel";
 import { handleClaudeRemoteCommand } from "../../src/cli/claude-remote";
-import { loadConfig, saveConfig } from "../../src/config";
+import { getConfigPath, loadConfig, saveConfig } from "../../src/config";
 import { flushConfigDirHardeningAndReaps } from "../../src/config/paths";
 import { ownerScope } from "../../src/lib/process-holder.mjs";
 import { handleManagementAPI } from "../../src/server/management-api";
@@ -554,6 +554,79 @@ test("provision, inspect, foreign-proxy guard, drift detection, and deprovision 
   expect(corrupt.ok).toBe(false);
   if (!corrupt.ok) expect(corrupt.reason).toBe("unreadable");
   expect(readFileSync(join(remoteHome, ".claude", "settings.json"), "utf8")).toBe("{broken-json");
+});
+
+test("an unavailable default intercept port stops remote add before provisioning", async () => {
+  const live = { ...loadConfig(), port: 65475 };
+  const url = new URL("http://127.0.0.1:65475/api/claude-remote");
+  let starts = 0;
+  const add = (remotePort?: number) => handleManagementAPI(
+    new Request(url, { method: "POST", headers: { Host: url.host, "Content-Type": "application/json" },
+      body: JSON.stringify({ host: "gpu-box", remotePort }) }),
+    url, live, { ensureClaudeRemoteProxy: async () => { starts++; return null; } },
+    "admin-token", undefined, { trustedLoopback: true },
+  );
+  const missing = await add();
+  expect(missing?.status).toBe(400);
+  expect(await missing!.json()).toMatchObject({ error: expect.stringContaining("claudeCode.intercept.port") });
+  expect(starts).toBe(0);
+  expect(loadConfig().claudeCode?.remoteHosts).toBeUndefined();
+  const listed = await handleManagementAPI(new Request(url, { headers: { Host: url.host } }),
+    url, live, {}, "admin-token", undefined, { trustedLoopback: true });
+  const status = await listed!.json();
+  expect(status).toMatchObject({ interceptPort: null, interceptLive: false, hosts: [] });
+  const logs: string[] = [];
+  const original = console.log;
+  try {
+    console.log = line => { logs.push(String(line)); };
+    expect(await handleClaudeRemoteCommand(["list"], {
+      baseUrl: url.origin, fetchImpl: (async () => Response.json(status)) as typeof fetch,
+    })).toBe(0);
+  } finally {
+    console.log = original;
+  }
+  expect(logs.join("\n")).toContain("port unavailable");
+  expect(logs.join("\n")).toContain("claudeCode.intercept.port");
+  expect((await add(10250))?.status).toBe(503);
+  expect(starts).toBe(1);
+  live.claudeCode!.intercept = { port: 10200 };
+  expect((await add())?.status).toBe(503);
+  expect(starts).toBe(2);
+});
+
+test("a config file from a later build is refused before the remote host changes, and again at the save", async () => {
+  const live = loadConfig();
+  const url = new URL("http://127.0.0.1:10100/api/claude-remote");
+  const older = readFileSync(getConfigPath(), "utf8");
+  const newer = JSON.stringify({ ...JSON.parse(older), openaiProviderTierVersion: 3 });
+  const synced: unknown[] = [];
+  setClaudeRemoteTunnelSupervisor({ syncHosts: (...values: unknown[]) => { synced.push(values); } } as never);
+  let provisioned = 0;
+  let message = "";
+  const add = async (duringProvision: () => void) => {
+    const response = await handleManagementAPI(
+      new Request(url, { method: "POST", headers: { Host: url.host, "Content-Type": "application/json" }, body: JSON.stringify({ host: "gpu-box", remotePort: 10200 }) }),
+      url, live, {
+        ensureClaudeRemoteProxy: async () => 12001,
+        provisionRemoteHost: async ({ host }) => { provisioned++; duringProvision(); return { ok: true, host, caPath: "ca", settingsPath: "settings" } as never; },
+      }, "admin-token", undefined, { trustedLoopback: true },
+    );
+    const answer = (await response!.json()) as { code?: string; provisioned?: boolean; error?: string };
+    message = answer.error ?? "";
+    return [response?.status, answer.code, answer.provisioned];
+  };
+  writeFileSync(getConfigPath(), newer);
+  expect(await add(() => {})).toEqual([409, "CONFIG_NEWER_VERSION", undefined]);
+  expect(provisioned).toBe(0);
+  writeFileSync(getConfigPath(), older);
+  // Too late to undo the remote host, so the answer says that it was set up.
+  expect(await add(() => writeFileSync(getConfigPath(), newer))).toEqual([409, "CONFIG_NEWER_VERSION", true]);
+  expect(message).toContain("no new tunnel was started");
+  expect(message).not.toContain("has no tunnel");
+  expect(provisioned).toBe(1);
+  expect(readFileSync(getConfigPath(), "utf8")).toBe(newer);
+  expect(synced).toEqual([]);
+  expect(live.claudeCode?.remoteHosts).toBeUndefined();
 });
 
 test("management API /api/claude-remote and CLI add/list/status/remove enforce auth and manage lifecycle", async () => {

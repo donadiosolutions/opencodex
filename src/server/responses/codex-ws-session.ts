@@ -38,7 +38,6 @@ function closeSessionSocket(socket: WebSocket & { terminate?: () => void }, imme
   timer = setTimeout(terminate, CODEX_WS_SESSION_CLOSE_GRACE_MS);
   timer.unref?.();
   try { socket.close(); } catch { terminate(); }
-  // close() may synchronously change the state narrowed by the earlier guard.
   if ((socket.readyState as number) === 3) cleanup();
 }
 
@@ -162,7 +161,6 @@ export class CodexWsSession {
     this.continuation = undefined;
     this.detach();
     this.changed();
-    // The active exchange's close listener retains pre-send fallback semantics.
   };
   private detach(): void {
     clearInterval(this.idlePing); this.idlePing = undefined;

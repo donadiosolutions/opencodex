@@ -1,18 +1,11 @@
-import {
-  formatCreditDate as formatCreditDateIntl,
-  formatCreditDateTime as formatCreditDateTimeIntl,
-} from "../intl-formatters";
+import { formatRemainingTime } from "../intl-formatters";
 
-export function formatCreditDate(iso: string, locale?: string): string {
-  return formatCreditDateIntl(iso, locale);
-}
+const URGENT_WITHIN_MS = 7 * 86_400_000;
 
-export function formatCreditDateTime(iso: string, locale?: string): string {
-  return formatCreditDateTimeIntl(iso, locale);
-}
-
-export function daysUntil(iso: string): number {
-  return Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000));
+export function creditExpiry(iso: string, locale?: string, now = Date.now()): { remaining: string | null; urgent: boolean } | null {
+  const expires = Date.parse(iso);
+  if (Number.isNaN(expires)) return null;
+  return { remaining: formatRemainingTime(expires, locale, now), urgent: expires - now <= URGENT_WITHIN_MS };
 }
 
 /** One row of GET /api/codex-auth/reset-credits. `id` is opaque and present only on newer proxies. */
@@ -31,10 +24,6 @@ export function expiryTime(credit: CodexResetCredit): number | null {
   return Number.isNaN(time) ? null : time;
 }
 
-/**
- * The credits that can be chosen: an id, an available (or unreported) status and no past
- * expiry, ordered by expiry with undated and unparseable ones last. Ties keep server order.
- */
 export function usableResetCredits(credits: readonly CodexResetCredit[], now = Date.now()): CodexResetCredit[] {
   return credits
     .map((credit, index) => ({ credit, index, expires: expiryTime(credit) }))

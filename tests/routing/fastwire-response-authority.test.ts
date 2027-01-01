@@ -234,7 +234,7 @@ test.each([
 ])("inherited ultrafast sent as $wire with a $echo echo (authoritative: $authoritative) is $fastOutcome", row => {
   const metadata = createAdapterTierMetadata({
     capability: true, eligibility: "eligible", demandDecision: "inherit", callerTier: "ultrafast",
-    fastWire: { kind: "service-tier", canonicalToWire: { priority: "priority" }, foreignCallerTiers: "verbatim" },
+    fastWire: { kind: "service-tier", canonicalToWire: { priority: "priority", ultrafast: "ultrafast" }, foreignCallerTiers: "verbatim" },
     responseTierAuthoritative: row.authoritative,
   }, { kind: "forward-caller" }, "service-tier", row.wire)!;
   metadata.observeResponseServiceTier(row.echo);

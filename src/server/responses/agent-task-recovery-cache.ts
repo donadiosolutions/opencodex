@@ -247,7 +247,6 @@ export function agentTaskRecoveryCacheSnapshotForTests(): { entries: number; byt
   return { entries: RECOVERY_CACHE.size, bytes: recoveryCacheBytes };
 }
 
-/** Read an existing recovery without starting a request or extending its lifetime. */
 export function cachedAgentTaskRecovery(key: string): string | null {
   const entry = RECOVERY_CACHE.get(key);
   if (!entry) return null;

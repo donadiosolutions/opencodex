@@ -34,15 +34,8 @@ export function isUsableCodexClientVersion(value: string | null | undefined): va
   return true;
 }
 
-/**
- * Highest `minimal_client_version` this build's bundled roster records for the models that
- * are account-gated. Derived, not hardcoded: if the snapshot is refreshed with a model that
- * requires a newer client, the floor follows it, so the two can never drift apart.
- *
- * Used only as the last tier of version precedence, for background work that has no request
- * and no resolved runtime to speak for. It answers "what does this build believe the gated
- * models need?", which is a claim the repository can actually substantiate.
- */
+// Highest `minimal_client_version` this build's bundled roster records for the models that are
+// account-gated.
 export function deriveGatedClientVersionFloor(
   rows: ReadonlyArray<Record<string, unknown>>,
   gatedSlugs: ReadonlySet<string> = ACCOUNT_GATED_NATIVE_OPENAI_MODELS,
@@ -75,39 +68,18 @@ export function deriveGatedClientVersionFloor(
  */
 const MEASURED_GATED_CLIENT_VERSION_MINIMUM = "0.144.0";
 
-/**
- * Lowest versions measured to return each account-gated model when the account owns it.
- *
- * This is deliberately independent of the bundled upstream snapshot, which can lag or lead the
- * live roster: live measurements show that upstream omits sol/terra/luna below 0.144.0.
- * Daybreak's shipped row records 0.142.2 and has no independent measured minimum, so its omission remains
- * authoritative instead of inheriting a guessed floor from another model.
- */
+/** Lowest versions measured to return each account-gated model when the account owns it. */
 export const ACCOUNT_GATED_NATIVE_MODEL_MINIMUM_CLIENT_VERSIONS: ReadonlyMap<string, string> = new Map([
   ["gpt-5.6-sol", MEASURED_GATED_CLIENT_VERSION_MINIMUM],
   ["gpt-5.6-terra", MEASURED_GATED_CLIENT_VERSION_MINIMUM],
   ["gpt-5.6-luna", MEASURED_GATED_CLIENT_VERSION_MINIMUM],
 ]);
 
-/**
- * Fallback when the snapshot records no usable gated floor.
- *
- * Not every gated slug is guaranteed a `minimal_client_version` — `gpt-daybreak-blue-latest` had
- * no row until the 2026-09-23 re-pin — so the derivation can legitimately come back empty as the
- * gated set changes. This is the last resort behind it, and it is still a version upstream can
- * filter on rather than the placeholder that caused #2886.
- */
+/** Fallback when the snapshot records no usable gated floor. */
 const GATED_MODEL_CLIENT_VERSION_FLOOR_FALLBACK = "0.142.2";
 
-/**
- * The floor actually used: the highest of what the snapshot derives, what we have measured
- * upstream to honour, and the fallback.
- *
- * Composed rather than hardcoded so the two sources cannot drift into a contradiction. The
- * snapshot may raise the floor; it may never lower it below a measurement. When a future
- * snapshot refresh records `0.144.0` or higher, the derivation takes over naturally and
- * `MEASURED_GATED_CLIENT_VERSION_MINIMUM` goes inert instead of fighting it.
- */
+// The floor actually used: the highest of what the snapshot derives, what we have measured upstream
+// to honour, and the fallback.
 function composeGatedClientVersionFloor(
   rows: ReadonlyArray<Record<string, unknown>>,
   gatedSlugs: ReadonlySet<string> = ACCOUNT_GATED_NATIVE_OPENAI_MODELS,
@@ -118,9 +90,6 @@ function composeGatedClientVersionFloor(
     : MEASURED_GATED_CLIENT_VERSION_MINIMUM;
 }
 
-// Reads every pinned row (codex-rs snapshot plus roster-captured rows), so a gated slug whose row
-// arrives through roster-pinned-models.json still contributes its floor. None does today:
-// GPT-6 Sol/Luna and GPT-6.1 Sol/Terra are ungated; Astra Minor has no row or measured minimum.
 export const GATED_MODEL_CLIENT_VERSION_FLOOR: string = composeGatedClientVersionFloor(
   pinnedNativeModelRows(),
 );
@@ -138,7 +107,6 @@ export function compareClientVersionsForTests(left: string, right: string): numb
   return compareClientVersions(left, right);
 }
 
-/** Numeric-segment comparison. Only used to pick the highest floor in a known-good set. */
 // Prerelease and build suffixes are deliberately NOT ordered. Splitting on [.+-] turns the
 // suffix into a non-finite segment that reads as 0, so `0.144.0-rc.1` sorts at or above
 // `0.144.0` rather than below it, the inverse of semver. That is tolerable because every
@@ -218,15 +186,7 @@ export function resolveCodexEntitlementClientVersion(
   return raisedToGatedFloor(selected);
 }
 
-/**
- * The gated floor as a lower bound rather than a fallback.
- *
- * Applied only on the way out of the resolver. `readRuntimeVersion` and
- * `memoizedPersistedRuntimeVersion` keep reporting what is actually on disk, because
- * `selectedVersion` is probe evidence that runtime identity, catalog cache keys,
- * `X-Codex-Version` and install provenance all read for their own reasons. Clamping the
- * persisted value itself would corrupt every one of them to fix one question.
- */
+/** The gated floor as a lower bound rather than a fallback. */
 function raisedToGatedFloor(selected: string | null): string {
   if (selected === null) return GATED_MODEL_CLIENT_VERSION_FLOOR;
   return compareClientVersions(selected, GATED_MODEL_CLIENT_VERSION_FLOOR) >= 0
@@ -234,16 +194,7 @@ function raisedToGatedFloor(selected: string | null): string {
     : GATED_MODEL_CLIENT_VERSION_FLOOR;
 }
 
-/**
- * How long a persisted-runtime version read is reused.
- *
- * Tier 2 of the version chain reads `codex-runtime.json` from disk, and it is consulted on
- * every gated Direct authorization and every `/v1/models` resolution — including when the
- * five-minute roster cache is hot, so the entitlement answer needs no I/O at all. Left
- * unmemoized that is a synchronous `readFileSync` on the request path under concurrent gated
- * traffic. `persistCodexRuntime` is the only writer, and it clears the runtime's own resolve
- * cache; this window is short enough that a runtime switch is picked up promptly either way.
- */
+/** How long a persisted-runtime version read is reused. */
 const RUNTIME_VERSION_MEMO_MS = 5_000;
 
 let runtimeVersionMemo: { at: number; epoch: number; version: string | null } | null = null;
@@ -285,16 +236,7 @@ export function resetEntitlementClientVersionMemoForTests(): void {
   runtimeVersionMemo = null;
 }
 
-/**
- * Lowest version that returns every native row this build pins.
- *
- * Ultra Fast is granted per model inside the authenticated roster (a row whose `service_tiers`
- * lists `ultrafast`), and the rows that carry it are the GPT-6.x family whose
- * `minimal_client_version` runs from 0.153.0 to 0.177.0. Asked under the gated floor, the roster
- * omits those rows, the account's Ultra Fast set comes back empty, and an eligible account looks
- * ineligible. Asking at the highest pinned minimum returns every pinned row. It never drops below
- * the gated floor, and it is derived, so a re-pin that adds a newer row raises it automatically.
- */
+/** Lowest version that returns every native row this build pins. */
 export const ULTRA_FAST_CLIENT_VERSION_FLOOR: string = (() => {
   const rows = pinnedNativeModelRows();
   const slugs = new Set(rows.flatMap(row => (typeof row.slug === "string" ? [row.slug] : [])));

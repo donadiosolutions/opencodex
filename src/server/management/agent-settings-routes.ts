@@ -1,12 +1,15 @@
+import { isConfigWriteRefusal } from "../../config/write-refusal";
+import { clientRouteVisible, filterClientVisibleModels, readCliModelVisibility } from "../../config/client-model-visibility";
 import { handleCodexFeatureRoutes, isCodexFeatureRoute } from "./agent-feature-routes";
 import { prepareClaudeCodePatch } from "./claude-code-settings-patch";
 import { beginCodexCliSelectionParentWriteAsync, withCodexCliSelectionParentWriteAsync,
   CodexCliSelectionMutationBusyError, type CodexCliSelectionAsyncParentWrite } from "../../codex/cli-update-selection-gate";
-import { readConfigForAdmittedMutation } from "../../config/persisted-mutation";
+import { assertPersistedConfigNotNewer, readConfigForAdmittedMutation, throwNewerVersionRefusal } from "../../config/persisted-mutation";
 import { mirrorDesiredEnabledOntoSnapshot, persistDesktopModeField, persistDesktopProfileField } from "./claude-desktop-config-writers";
 import { getConfigDir as configRoot, withConfigDirHardeningSettled as settleConfigRoot } from "../../config/paths";
 import { WindowsSecretAclSettleTimeoutError } from "../../lib/windows-secret-acl";
 import { ensureManagementClaudeIntercept, interceptStartRefusal, interceptStatus } from "./claude-intercept-routes";
+import { clientWriteRefusal, desktopApplyStoppedMessage } from "../../features/kill-switches";
 import { persistCommittedDesktopGateway } from "../../claude/desktop-gateway-state";
 import { captureDesktopAppliedMarker, commitDesktopAppliedMarker } from "../../claude/desktop-applied-marker";
 import { isPassiveRead } from "../../lib/passive-read";
@@ -188,11 +191,6 @@ async function injectionModelOptions(config: OcxConfig, models: readonly Catalog
   return [...nativeModels, ...routedModels];
 }
 
-/**
- * The GET /api/injection-model body. `routed` is the discovered routed catalog, or `null` in a
- * passive read (a Remote Link Child's, #6959). That body lists the native
- * options and the current pick, which is all a read-only Child shows.
- */
 export async function injectionModelView(config: OcxConfig, routed: readonly CatalogModel[] | null) {
   const { CODEX_REASONING_LEVELS } = await import("../../reasoning-effort");
   const available = await injectionModelOptions(config, routed ?? []);
@@ -206,6 +204,7 @@ export async function injectionModelView(config: OcxConfig, routed: readonly Cat
   return {
     multiAgentGuidanceEnabled: multiAgentGuidanceEnabled(config),
     syncCodexSubagentDefaults: subagentDefaultSyncEffective(config),
+    subagentAnyModel: config.subagentAnyModel === true,
     model: config.injectionModel ?? null,
     effort: config.injectionEffort ?? null,
     prompt: config.injectionPrompt ?? null,
@@ -288,15 +287,9 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     if (featureRoute) return featureRoute;
   }
 
-  // Subagent prompt injection model: single native or routed model whose info is
-  // dynamically injected into the v1 proactive prompt, plus an optional reasoning
-  // effort the prompt tells the agent to pass to spawn_agent. GET returns the current
-  // picks + available models/efforts; PUT sets or clears them.
   if (url.pathname === "/api/injection-model" && req.method === "GET") {
     return jsonResponse(await injectionModelView(config, isPassiveRead() ? null : await fetchAllModels(config)));
   }
-  // Read-only: sizes the described delegated work and proposes a model and effort from the
-  // same options GET offers. The page applies an accepted proposal through the PUT below.
   if (url.pathname === "/api/injection-model/suggest" && req.method === "POST") {
     let body: unknown;
     try { body = await readManagementJsonBody(req); } catch (error) {
@@ -321,6 +314,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         ...(typeof model === "string" ? { sizingModel: model } : {}),
         models,
         ...(deps.completeCodexRoleSizing ? { completeRoleSizing: deps.completeCodexRoleSizing } : {}),
+        ...(deps.loadCodexRoleCapability ? { loadCapability: deps.loadCodexRoleCapability } : {}),
       }));
     } catch (error) {
       if (error instanceof NoSizingModelError) return jsonResponse({ error: error.message, code: "no_sizing_model" }, 409);
@@ -339,6 +333,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     const body = parsedBody as {
       multiAgentGuidanceEnabled?: unknown;
       syncCodexSubagentDefaults?: unknown;
+      subagentAnyModel?: unknown;
       model?: unknown;
       effort?: unknown;
       prompt?: unknown;
@@ -362,6 +357,9 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         return jsonResponse({ error: "syncCodexSubagentDefaults must be a boolean" }, 400);
       }
       nextSyncCodexSubagentDefaults = body.syncCodexSubagentDefaults;
+    }
+    if ("subagentAnyModel" in body && typeof body.subagentAnyModel !== "boolean") {
+      return jsonResponse({ error: "subagentAnyModel must be a boolean" }, 400);
     }
     if ("model" in body) {
       if (body.model === null || body.model === "") nextModel = undefined;
@@ -387,7 +385,6 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       if (!("model" in body)) nextModel = config.injectionModel;
       if (!("effort" in body)) nextEffort = config.injectionEffort;
       if (!("prompt" in body)) nextPrompt = config.injectionPrompt;
-      // Clearing the model always clears model-dependent settings before sync/effort gates.
       if (!nextModel) {
         nextEffort = undefined;
         nextSyncCodexSubagentDefaults = false;
@@ -407,6 +404,8 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       config.multiAgentGuidanceEnabled = nextEnabled;
       if (nextSyncCodexSubagentDefaults) config.syncCodexSubagentDefaults = true;
       else deleteConfigTopLevelKey(config, "syncCodexSubagentDefaults");
+      if (body.subagentAnyModel === true) config.subagentAnyModel = true;
+      else if (body.subagentAnyModel === false) deleteConfigTopLevelKey(config, "subagentAnyModel");
       if (nextModel) config.injectionModel = nextModel;
       else deleteConfigTopLevelKey(config, "injectionModel");
       if (nextEffort) config.injectionEffort = nextEffort;
@@ -422,15 +421,13 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       ok: true,
       multiAgentGuidanceEnabled: multiAgentGuidanceEnabled(config),
       syncCodexSubagentDefaults: subagentDefaultSyncEffective(config),
+      subagentAnyModel: config.subagentAnyModel === true,
       model: config.injectionModel ?? null,
       effort: config.injectionEffort ?? null,
       prompt: config.injectionPrompt ?? null,
     });
   }
 
-  // Hard reasoning-effort caps (devlog/260710_subagent_effort_intercept): a global ceiling and a
-  // sub-agent-only ceiling, enforced per-request in handleResponses (src/server/effort-policy.ts).
-  // Key semantics per field: absent -> unchanged; null/"" -> clear; ladder value -> set; else 400.
   if (url.pathname === "/api/effort-caps" && req.method === "GET") {
     const { CODEX_REASONING_LEVELS } = await import("../../reasoning-effort");
     return jsonResponse({
@@ -493,7 +490,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         }
         (deps.saveConfigPreservingClaudeCode ?? saveConfigPreservingClaudeCode)(config);
       } catch (error) {
-        rollback();
+        if (!(error instanceof ConfigWritePublishedError)) rollback();
         throw error;
       }
       return null;
@@ -690,8 +687,6 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           throw new Error(`현재 사용할 수 없는 모델은 기본값으로 지정할 수 없습니다: ${nextDefault}`);
         }
       }
-      // Applied markers are server-owned bookkeeping. Discard client copies, then
-      // restore the trusted markers only if the desired profile stayed identical.
       const editable = { version: 1 as const, assignments: parsed.assignments, defaults: parsed.defaults };
       const state = await buildClaudeDesktopState(initial, editable);
       const rebuilt = reconcileDesktopProfile(state.profile, state.models);
@@ -731,6 +726,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         }
         return outcome;
       });
+      throwNewerVersionRefusal(outcome);
       if (outcome.status === "unavailable" && outcome.reason !== "conflict") {
         return jsonResponse({ error: "Claude Desktop profile could not be saved (config " + outcome.reason + ")" }, 500);
       }
@@ -741,6 +737,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       const runtimePort = managementInferencePort(ctx);
       return jsonResponse({ ok: true, ...saved, port: runtimePort });
     } catch (error) {
+      if (isConfigWriteRefusal(error)) throw error;
       if (error instanceof WindowsSecretAclSettleTimeoutError) return jsonResponse({ error: "Could not save settings", code: "write_failed", diagnostic: { stage: "ca", cause: "ETIMEDOUT" } }, 500);
       return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -788,6 +785,9 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400);
         }
       }
+      // Before the enable intent is saved, or Desktop would be written once the switch is cleared.
+      const off = clientWriteRefusal();
+      if (off) return jsonResponse({ error: off, code: "client_writers_disabled", retryable: false }, 409);
       if (desktopMode === "first-party") {
         const refusal = interceptStartRefusal(ctx);
         if (refusal) return refusal;
@@ -802,6 +802,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           if (result.ok) mirrorDesiredEnabledOntoSnapshot(config, "claude-desktop", true);
           return result;
         });
+        if (!desired.ok) assertPersistedConfigNotNewer();
         if (!desired.ok) return "path" in desired ? jsonResponse({ ...desired, code: desired.reason }, 500)
           : jsonResponse({ error: desired.message }, desired.retryable ? 409 : 500);
         committedIntent = true;
@@ -820,7 +821,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
               reason: applied.reason,
               path: applied.path,
               ...(applied.diagnostic ? { diagnostic: applied.diagnostic } : {}),
-            }, applied.reason === "foreign_env" || applied.reason === "intercept_disabled" ? 409 : 500);
+            }, applied.reason === "foreign_env" || applied.reason === "intercept_disabled" || applied.reason === "client_writers_disabled" || applied.reason === "busy" ? 409 : 500);
           }
           appliedMode = "first-party"; appliedPath = applied.path;
           let gatewayRemoved = false;
@@ -858,7 +859,6 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           const modeSaved = await persistDesktopModeField(config, "first-party");
           modeCommitted = modeSaved.ok;
           const { firstPartyAccountRisk } = await import("../../claude/desktop-risk");
-          // Picker mode is on by default in first-party; only a committed mode turns it on.
           const picker = modeSaved.ok && pickerPreferenceOn(loadConfig())
             ? await ops.enableLocked({ persist: false, context: "server" })
             : await pickerStatusFor(loadConfig());
@@ -894,6 +894,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           if (result.ok) mirrorDesiredEnabledOntoSnapshot(config, "claude-desktop", true);
           return result;
         });
+      if (!desired.ok) assertPersistedConfigNotNewer();
       if (!desired.ok) return jsonResponse({ error: desired.message }, desired.retryable ? 409 : 500);
       committedIntent = true;
       // Disk now says ON; the reused server snapshot must agree, or the native
@@ -938,7 +939,11 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
             applied: false,
           }, 409) };
         }
-        // Picker mode belongs to first-party: stop terminating claude.ai before the gateway lands.
+        const stopped = (picker?: Awaited<ReturnType<typeof ops.disableLocked>>) => ({ response: jsonResponse({
+          error: desktopApplyStoppedMessage(picker), code: "client_writers_disabled", retryable: false,
+          desiredEnabled: claudeDesktopIntegrationEnabled(loadConfig()), saved: true, applied: false, ...(picker ? { picker } : {}) }, 409) });
+        // Before the picker goes: with the gateway refused, first-party would be left without it.
+        if (clientWriteRefusal() !== null) return stopped();
         const pickerOff = await ops.disableLocked({ persist: false });
         pickerDisabled = true;
         const result = await settleConfigRoot(configRoot(), () => {
@@ -954,6 +959,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           nativeContextLimits(latest),
         ); });
         if (result === null) return { response: jsonResponse({ error: "Desktop configuration changed during apply", code: "config_changed", saved: true, applied: false }, 409) };
+        if (result.reason === "client_writers_disabled") return stopped(pickerOff);
         if (!result.written) return { response: jsonResponse({ error: result.reason ?? "Claude Desktop apply failed", saved: true, path: result.path }, 500) };
         appliedMode = "gateway"; appliedPath = result.path;
         const committed = await settleConfigRoot(configRoot(), () => persistCommittedDesktopGateway(config, state.profile, result.fingerprint)).catch(() => {
@@ -969,7 +975,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
             code: "claude_desktop_first_party_refused", reason: firstPartyRemoved.reason,
             applied: true, saved: committed.ok, mode: "gateway", path: result.path,
             ...(modeWarning ? { warning: modeWarning } : {}),
-          }, 500) };
+          }, firstPartyRemoved.reason === "busy" ? 409 : 500) };
         }
         return { result, committed, modeWarning, pickerOff, firstPartyRemoved };
       });
@@ -998,6 +1004,8 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       });
     } catch (error) {
       rethrowManagementBodyTooLarge(error);
+      // Once the intent is saved, the answer has to say what was applied.
+      if (!committedIntent && isConfigWriteRefusal(error)) throw error;
       if (committedIntent || error instanceof WindowsSecretAclSettleTimeoutError) return jsonResponse({
         error: error instanceof WindowsSecretAclSettleTimeoutError ? "Config-directory ACL settlement timed out" : "Desktop apply did not complete", code: "write_failed",
         ...(error instanceof WindowsSecretAclSettleTimeoutError ? { diagnostic: { stage: "ca", cause: "ETIMEDOUT" } } : {}),
@@ -1024,8 +1032,9 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       const gatewayApplied = observed.kind === "gateway_ours" || observed.kind === "gateway_drifted";
       // A gateway profile on disk is what Desktop actually runs, whatever the saved mode says.
       const mode = gatewayApplied ? "gateway" : resolveClaudeDesktopApplyMode(persisted, observeClaudeDesktopMode(persisted));
-      const firstPartySeen = inspectDesktopFirstParty(persisted);
-      const intercept = getClaudeInterceptState();
+      const intercept = (deps.getClaudeInterceptState ?? getClaudeInterceptState)();
+      const firstPartySeen = inspectDesktopFirstParty(persisted, {}, intercept?.proxyPort);
+      const proxyPort = intercept?.proxyPort ?? firstPartySeen.proxyPort;
       const firstParty = {
         settingsState: firstPartySeen.settings.kind,
         applied: firstPartySeen.applied,
@@ -1033,12 +1042,13 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         interceptEnabled: firstPartySeen.interceptEnabled,
         interceptRunning: intercept !== null,
         ...interceptStatus(ctx),
-        proxyPort: intercept?.proxyPort ?? firstPartySeen.proxyPort,
+        // The Desktop dashboard requires a numeric status field. Zero is never a bind target.
+        proxyPort: proxyPort ?? 0,
+        ...(proxyPort === null ? { interceptReason: "disabled" } : {}),
         caCertPath: firstPartySeen.caCertPath,
         // What the running proxy routes with right now (live config), not the file on disk.
         modelBindings: readInterceptBindings(config.claudeCode),
         pickerSuggestions: [...DESKTOP_PICKER_ID_SUGGESTIONS],
-        // Picker mode: the controller's view while it runs, else the static offline status.
         picker: await (await import("./claude-desktop-picker-routes")).pickerStatusFor(persisted),
       };
       const appliedModels = gatewayApplied
@@ -1090,7 +1100,6 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         savedFingerprint,
         onDiskFingerprint: observed.fingerprint ?? null,
         configPath: observed.selectedProfilePath,
-        // The list Desktop runs now (#7702), so the dashboard can count and diff against it.
         appliedModels,
         stale,
         // Tri-state by ID match, independent of profile health: null =
@@ -1149,11 +1158,13 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         return outcome;
       });
       if (rejection) return jsonResponse({ error: rejection }, 400);
+      throwNewerVersionRefusal(outcome);
       if (outcome.status === "unavailable") {
         return jsonResponse({ error: `First-party bindings could not be saved (config ${outcome.reason})` }, outcome.reason === "conflict" ? 409 : 500);
       }
       return jsonResponse({ ok: true, modelBindings: readInterceptBindings(config.claudeCode) });
     } catch (error) {
+      if (isConfigWriteRefusal(error)) throw error;
       if (error instanceof WindowsSecretAclSettleTimeoutError) return jsonResponse({ error: "Could not save settings", code: "write_failed", diagnostic: { stage: "ca", cause: "ETIMEDOUT" } }, 500);
       return jsonResponse({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -1201,9 +1212,16 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       nativeContextLimits(config),
       nativeClaudePassthroughFor(config.claudeCode, resolvedAuthMode.markerMode),
     );
+    const cliVisibility = readCliModelVisibility(config.claudeCode);
+    const cliVisibleNativeSlugs = [...visibleNativeSlugs(config)]
+      .filter(slug => clientRouteVisible(cliVisibility, `native/${slug}`));
+    const cliVisibleRouted = filterClientVisibleModels(
+      filterCatalogVisibleModels(models, config),
+      cliVisibility,
+    );
     const launchState = {
       enabled: config.claudeCode?.enabled !== false,
-      forceAvailable: [...visibleNativeSlugs(config), ...filterCatalogVisibleModels(models, config).map(catalogModelSlug)],
+      forceAvailable: [...cliVisibleNativeSlugs, ...cliVisibleRouted.map(catalogModelSlug)],
       contextWindows,
     };
     // The launcher probes its own CLI. Only the dashboard snapshot needs the daemon's version.
@@ -1211,9 +1229,14 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     const { listCatalogNativeSlugs } = await import("../../codex/catalog");
     const { claudeCodeAlias, claudeCodeNativeAlias } = await import("../../claude/alias");
     const disabled = new Set(config.disabledModels ?? []);
-    const availableRouted = models.filter(m => !hasRoutedSlug(disabled, m.provider, m.id));
+    const availableNative = listCatalogNativeSlugs()
+      .filter(ns => !disabled.has(ns) && clientRouteVisible(cliVisibility, `native/${ns}`));
+    const availableRouted = filterClientVisibleModels(
+      models.filter(m => !hasRoutedSlug(disabled, m.provider, m.id)),
+      cliVisibility,
+    );
     const available = [
-      ...listCatalogNativeSlugs().filter(ns => !disabled.has(ns)),
+      ...availableNative,
       // Claude-facing values stay RAW native selectors (resolved inbound via routeModel,
       // which accepts the raw full-slash form); only the disabled check goes tolerant.
       ...availableRouted.map(m => `${m.provider}/${m.id}`),
@@ -1224,10 +1247,8 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     const cursorFastIdFor = config.fastMode === true
       ? (await import("../../adapters/cursor/catalog")).cursorFastIdFor
       : undefined;
-    for (const slug of listCatalogNativeSlugs()) {
-      // Readable CLI-surface alias with hash fallback (devlog 050 / audit 051 #2) —
-      // the same shared helper the /v1/models ?ids=cli path uses.
-      if (!disabled.has(slug)) aliases.push({ id: claudeCodeNativeAlias(slug), display_name: `${slug} (native)` });
+    for (const slug of availableNative) {
+      aliases.push({ id: claudeCodeNativeAlias(slug), display_name: `${slug} (native)` });
     }
     for (const m of availableRouted) {
       const listedId = (m.provider === "cursor" ? cursorFastIdFor?.(m.id) : undefined) ?? m.id;
@@ -1244,10 +1265,10 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     const helperVisionBackend = helperVision.backend ?? (sidecarOptionsAuth(config, helperVisionInstance).isAnthropicAuth ? "anthropic" : "openai");
     const { firstPartyDesired, readFirstPartyProxyStatus } = await import("../../claude/first-party-settings");
     const { observeClaudeDesktopMode } = await import("../../claude/desktop-first-party");
-    const { claudeInterceptEnabled, getClaudeInterceptState } = await import("../../claude/intercept/runtime");
+    const { claudeInterceptConfigured, claudeInterceptEnabled, getClaudeInterceptState } = await import("../../claude/intercept/runtime");
     const desired = firstPartyDesired(config, observeClaudeDesktopMode(config));
     const bound = (deps.getClaudeInterceptState ?? getClaudeInterceptState)();
-    const eligible = claudeInterceptEnabled(config);
+    const eligible = bound ? claudeInterceptConfigured(config) : claudeInterceptEnabled(config);
     const sharedProxy = readFirstPartyProxyStatus(config, bound?.proxyPort ?? null);
     return jsonResponse({
       ...launchState,
@@ -1275,6 +1296,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       smallFastModel: config.claudeCode?.smallFastModel ?? "",
       tierModels: config.claudeCode?.tierModels ?? {},
       modelMap: config.claudeCode?.modelMap ?? {},
+      cliModelVisibility: cliVisibility ?? null,
       classifierModel: config.claudeCode?.classifierModel ?? "",
       classifierFallbacks: config.claudeCode?.classifierFallbacks ?? [],
       classifierStage1: config.claudeCode?.classifierStage1 ?? "",
@@ -1322,14 +1344,16 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       return prototype === Object.prototype || prototype === null;
     };
     if (!isPlainObject(parsedBody)) return jsonResponse({ error: "body must be an object" }, 400);
-    const body = parsedBody as { enabled?: unknown; cliFirstParty?: unknown; authMode?: unknown; model?: unknown; smallFastModel?: unknown; modelMap?: unknown; classifierModel?: unknown; classifierFallbacks?: unknown; classifierStage1?: unknown; classifierEffort?: unknown; classifierStage1Effort?: unknown; systemEnv?: unknown; fastMode?: unknown; maxContextTokens?: unknown; alwaysEnableEffort?: unknown; tierModels?: unknown; autoContext?: unknown; autoCompactWindow?: unknown; contextAccounting?: unknown; blockedSkills?: unknown; injectAgents?: unknown; nativePassthrough?: unknown; webSearchSidecar?: unknown; visionSidecar?: unknown };
+    const body = parsedBody as { enabled?: unknown; cliFirstParty?: unknown; authMode?: unknown; model?: unknown; smallFastModel?: unknown; modelMap?: unknown; classifierModel?: unknown; classifierFallbacks?: unknown; classifierStage1?: unknown; classifierEffort?: unknown; classifierStage1Effort?: unknown; systemEnv?: unknown; fastMode?: unknown; maxContextTokens?: unknown; alwaysEnableEffort?: unknown; tierModels?: unknown; tierModelEdits?: unknown; autoContext?: unknown; autoCompactWindow?: unknown; contextAccounting?: unknown; blockedSkills?: unknown; injectAgents?: unknown; nativePassthrough?: unknown; webSearchSidecar?: unknown; visionSidecar?: unknown };
     if (body.cliFirstParty !== undefined && typeof body.cliFirstParty !== "boolean")
       return jsonResponse({ error: "cliFirstParty must be a boolean" }, 400);
     if (body.cliFirstParty !== undefined && Object.keys(body).length !== 1)
       return jsonResponse({ error: "cliFirstParty must be sent alone", code: "cli_first_party_not_alone" }, 400);
     if (body.cliFirstParty !== undefined) {
+      const { afterClaudeModeChange } = await import("../../claude/mode-change-queue");
+      const response = await afterClaudeModeChange(async () => {
       const { claudeInterceptEnabled, claudeInterceptProxyPort, getClaudeInterceptState } = await import("../../claude/intercept/runtime");
-      const { captureDesktopFirstPartyRollback, inspectDesktopFirstParty, observeClaudeDesktopMode, withFirstPartySecretsSettled } = await import("../../claude/desktop-first-party");
+      const { captureDesktopFirstPartyRollback, inspectDesktopFirstParty, observeClaudeDesktopMode, rollbackDesktopFirstPartySettled, withFirstPartySecretsSettled } = await import("../../claude/desktop-first-party");
       const { claudeFirstPartyTransition } = await import("../../claude/first-party-transition");
       const { firstPartyDesired, readFirstPartyProxyStatus, reconcileClaudeFirstPartySettings } = await import("../../claude/first-party-settings");
       const { commitClaudeCodeBlock } = await import("../../claude/claude-code-block");
@@ -1363,9 +1387,9 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         outcome = await settleConfigRoot(configRoot(), () => {
         const outcome = mutatePersistedConfig<FirstPartyMutation>(persisted => {
         if (body.cliFirstParty) {
-          if (!claudeInterceptEnabled(persisted)) return { changed: false, value: {
-            refusal: { error: "Claude intercept is disabled", code: "disabled" as const } } };
           const persistedPort = claudeInterceptProxyPort(persisted, persisted.port ?? 10100);
+          if (persistedPort === null || !claudeInterceptEnabled(persisted)) return { changed: false, value: {
+            refusal: { error: "Claude intercept is disabled", code: "disabled" as const } } };
           if (bound === null || persistedPort !== bound.proxyPort) return { changed: false, value: {
             refusal: { error: `Claude intercept port mismatch (configured ${persistedPort}, bound ${bound?.proxyPort ?? "none"})`,
               code: "port_mismatch" as const, bound: bound?.proxyPort, configured: persistedPort } } };
@@ -1385,13 +1409,14 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         }
         return outcome;
       });
-      } catch (error) { return jsonResponse({ error: "Could not save Claude settings", code: "write_failed",
+      } catch (error) { if (isConfigWriteRefusal(error)) throw error; return jsonResponse({ error: "Could not save Claude settings", code: "write_failed",
         ...(error instanceof WindowsSecretAclSettleTimeoutError ? { diagnostic: { stage: "ca", cause: "ETIMEDOUT" } } : {}) }, 500); }
+      throwNewerVersionRefusal(outcome);
       if (outcome.status === "unavailable") return jsonResponse({ error: "Could not save Claude settings", code: "write_failed" }, 500);
       const committed = outcome.value;
       if ("refusal" in committed) return jsonResponse(committed.refusal, 409);
       let result: ReturnType<typeof reconcileClaudeFirstPartySettings> | undefined;
-      const { getConfigDir, withConfigDirHardeningSettled } = await import("../../config/paths");
+      const { getConfigDir } = await import("../../config/paths");
       try { result = await withFirstPartySecretsSettled(getConfigDir(), () => {
         if (body.cliFirstParty) restoreSettings = captureDesktopFirstPartyRollback(config);
         return (deps.reconcileClaudeFirstPartySettings ?? reconcileClaudeFirstPartySettings)(config,
@@ -1400,7 +1425,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       if (!result?.ok) {
         let settingsRestored = true;
         if (body.cliFirstParty) {
-          try { settingsRestored = result?.reason === "ca_unavailable" || await withConfigDirHardeningSettled(getConfigDir(), () => restoreSettings?.() ?? false); } catch { settingsRestored = false; }
+          try { settingsRestored = result?.reason === "ca_unavailable" || result?.reason === "busy" || await rollbackDesktopFirstPartySettled(getConfigDir(), () => restoreSettings?.() ?? false); } catch { settingsRestored = false; }
           let rollback: ReturnType<typeof mutatePersistedConfig<OcxConfig["claudeCode"]>>;
           try {
             rollback = await settleConfigRoot(configRoot(), () => mutatePersistedConfig(persisted => {
@@ -1423,16 +1448,15 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
         const code = result?.reason ?? "write_failed";
         return jsonResponse({ error: "Claude first-party reconciliation failed", code,
           ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}),
-          ...(!body.cliFirstParty && code === "unreadable"
+          ...(!body.cliFirstParty && (code === "unreadable" || code === "busy")
             ? { cliFirstParty: false, warnings: ["settings_residual"] } : {}),
           ...(body.cliFirstParty && !settingsRestored
             ? { warnings: ["settings_rollback_incomplete"] } : {}) },
-          code === "intercept_disabled" || code === "foreign_env" ? 409 : 500);
+          code === "intercept_disabled" || code === "foreign_env" || code === "client_writers_disabled" || code === "busy" ? 409 : 500);
       }
       const finalDesired = firstPartyDesired(config, observeClaudeDesktopMode(config));
       const residual = !finalDesired.desktop && !finalDesired.cli
         && readFirstPartyProxyStatus(config, bound?.proxyPort ?? null) !== "none";
-      await syncClaudeAgentDefsBestEffort();
       return jsonResponse({ ok: true, enabled: config.claudeCode?.enabled !== false,
         nativePassthrough: config.claudeCode?.nativePassthrough !== false,
         cliFirstParty: body.cliFirstParty,
@@ -1440,6 +1464,10 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
           ...(committed.retainedAmbiguous ? ["shared_proxy_retained"] : []),
           ...(residual ? ["settings_residual"] : []),
         ] });
+      });
+      // It can ask providers for their models, so nobody waits in line for it.
+      if (response.ok) await syncClaudeAgentDefsBestEffort();
+      return response;
     }
     const checked = prepareClaudeCodePatch(config, body);
     if (checked instanceof Response) return checked;
@@ -1517,7 +1545,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       }
       const prepared = prepareClaudeCodePatch(config, body);
       if (prepared instanceof Response) return prepared;
-      const { next, nextFastMode } = prepared;
+      const { next, nextFastMode, tierEdits } = prepared;
       // The Claude toggle is this Home's alone: freeze what Children inherit before it moves, and
       // refuse before anything changes when that cannot be saved.
       const captureRefused = body.enabled !== undefined ? captureHomeRouteDefaultsBeforeHomeSwitch() : null;
@@ -1527,7 +1555,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
       try {
         if (body.fastMode !== undefined) config.fastMode = nextFastMode;
         commitClaudeCodeBlock(config, next);
-        saveConfigPreservingClaudeCode(config);
+        saveConfigPreservingClaudeCode(config, tierEdits);
       } catch (error) {
         if (!(error instanceof ConfigWritePublishedError)) rollback();
         throw error;
@@ -1541,7 +1569,7 @@ async function handleAgentSettingsRoutesImpl(ctx: ManagementContext): Promise<Re
     // (audit R1 blocker #1/#2, devlog 260720_claude_authmode_persist). Model slots and
     // levers feed the same injection, so a changed or cleared slot must not linger in
     // launchd until the next restart.
-    const systemEnvInputs = ["systemEnv", "authMode", "model", "smallFastModel", "tierModels",
+    const systemEnvInputs = ["systemEnv", "authMode", "model", "smallFastModel", "tierModels", "tierModelEdits",
       "maxContextTokens", "alwaysEnableEffort", "autoContext", "autoCompactWindow", "contextAccounting"] as const;
     if (systemEnvInputs.some(field => body[field] !== undefined)) {
       try {

@@ -8,7 +8,7 @@ opencodex makes Codex route through the proxy by editing its config
 through the protocol at `GET /v1/models`; it does not pin Codex to the generated local catalog file.
 Every config edit is idempotent and reversible.
 
-The **Connect** overview has a Codex switch for this native integration. Its switch shows
+The **Route** overview has a Codex switch for this native integration. Its switch shows
 the latest saved desired state from OpenCodex's configuration, including immediately after a toggle, while the badge reports whether Codex is
 currently observed using the proxy; during cleanup those can briefly differ while the badge
 continues to report the observed state. Disabling names the effective Codex config
@@ -582,7 +582,7 @@ in another directory and resolves `~/` against your user home on macOS and Linux
 
 If the Codex home exists but Codex has not written `config.toml` yet (for example a fresh Desktop install
 that was never signed in to OpenAI), opencodex creates an empty `config.toml` there and continues. If
-the home directory itself does not exist, start Codex once so it creates it, or set `CODEX_HOME`.
+the home directory itself does not exist, start Codex once so it creates it, or set `CODEX_HOME`. Codex cannot load a `config.toml` that is not UTF-8 text, and OpenCodex leaves it as it is so its characters are not damaged. Save it as UTF-8, then run `ocx sync`.
 
 Codex can keep SQLite-backed thread state in a separate directory. OpenCodex history operations use
 the same precedence as Codex: root `sqlite_home` in `config.toml`, then `CODEX_SQLITE_HOME`, then the
@@ -772,7 +772,7 @@ enough context for the failed input.
 Enabling recovery permits that model's provider to receive the compaction history and charge
 for the extra attempt when recovery runs; ordinary successful compactions incur no extra call.
 The option is off when absent or disabled. The existing authenticated management API accepts
-this block through `PUT /api/settings`; send `compactionRecovery: null` to remove it. A direct
+this block through `PUT /api/settings`; send `compactionRecovery: null` to remove it. From a terminal, use `ocx system settings --compaction-recovery on --compaction-recovery-model <model>`. A direct
 file edit should follow the normal stopped-proxy configuration workflow. This setting does not
 change sign-in, the conversation's ordinary model, Codex's provider ID, or the desktop composer.
 
@@ -1678,7 +1678,7 @@ Keep the files and journal. A local routing URL alone cannot establish which set
 
 Files already equal to their saved originals are accepted without rewriting them. A missing file
 is distinct from an empty file. Verified injected hashes still allow normal snapshot restoration,
-and later edits in hash-backed configurations retain the existing owned-field cleanup behavior.
+and later edits in hash-backed configurations retain the existing owned-field cleanup behavior. Without any journal, `ocx restore` removes `opencodex.config.toml` only when the whole file is one OpenCodex generates. If you wrote the file yourself, or added a setting to the generated one, it stays and the command says so. Delete it yourself if you no longer need it.
 
 Sync and `ocx restore back` also reject an existing routed configuration whose hashless journal
 does not match the pre-injection baseline. This prevents a new injection hash from being attached

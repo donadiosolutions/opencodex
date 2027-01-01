@@ -163,3 +163,33 @@ test("retained sync preserves pre-existing rejection of null recovery rows outsi
   expect(readFileSync(catalogPath, "utf8")).toBe(active);
   expect(readFileSync(catalogBackupPathFor(catalogPath), "utf8")).toBe(backup);
 });
+
+test("Codex discovery negotiates zstd without changing the catalog or CORS variation", async () => {
+  saveConfig(config("gpt-5.6-sol"));
+  const server = startServer(0);
+  try {
+    const url = new URL("/v1/models?client_version=0.180.0", server.url);
+    const get = (encoding: string) => fetch(url, {
+      headers: { "Accept-Encoding": encoding },
+      decompress: false,
+    });
+    const plain = await get("gzip, zstd;q=0");
+    expect(plain.status).toBe(200);
+    expect(plain.headers.has("Content-Encoding")).toBe(false);
+    expect(plain.headers.get("Vary")).toContain("Accept-Encoding");
+    const text = await plain.text();
+    const encoded = await get("zstd,gzip");
+    expect(encoded.status).toBe(200);
+    expect(encoded.headers.get("Content-Encoding")).toBe("zstd");
+    expect(encoded.headers.get("Vary")).toContain("Origin");
+    expect(encoded.headers.get("Vary")).toContain("Accept-Encoding");
+    const body = await encoded.bytes();
+    expect(body.length).toBeLessThan(Buffer.byteLength(text));
+    expect(Bun.zstdDecompressSync(body).toString()).toBe(text);
+    const ordinary = await fetch(new URL("/v1/models", server.url), {
+      headers: { "Accept-Encoding": "zstd" }, decompress: false,
+    });
+    expect(ordinary.headers.has("Content-Encoding")).toBe(false);
+    expect(await ordinary.json()).toHaveProperty("data");
+  } finally { await server.stop(true); }
+});

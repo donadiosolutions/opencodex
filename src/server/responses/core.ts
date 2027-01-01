@@ -50,7 +50,6 @@ export async function handleResponses(
   try {
     // Once at ingress, spend observer included: a combo child inherits the parent's holder.
     const sendBudget = options.sendBudget ?? createInferenceSendBudget(req, logCtx, hostedAdvisorSpendScope?.ceilings);
-    // Every send, recovery and Combo hop of this logical request answers to one replay seal.
     const response = await runInTurnReplayScope(turnReplayStateOf(sendBudget), () => runWithCompactionRecovery(req, config, logCtx, {
       ...options, abortSignal,
       ...credentialOwnership,

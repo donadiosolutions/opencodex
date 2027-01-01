@@ -1,16 +1,3 @@
-/**
- * Cursor-paginated request-history API (RI-02).
- *
- * - `GET /api/request-history` - keyset-paginated rows with filters
- * - `GET /api/request-history/:requestId` - one canonical row
- * - `GET /api/request-history/:requestId/route-decision` - why-this-route
- *   explanation (RI-09): durable trace + attempts + outcome
- *
- * The index is a derived projection of `usage.jsonl`; every response carries
- * an `index` status block so callers can see schema version, indexed rows and
- * any repair the indexer performed.
- */
-
 import {
   queryRequestHistory,
   requestHistoryRowById,
@@ -30,6 +17,7 @@ import {
   SUPPORT_EXPORT_MAX_REQUEST_IDS,
   type SupportExportSelection,
 } from "../../diagnostics/support-export";
+import { parseClassifierStageFilter, type ClassifierStageFilter } from "../../usage/classifier-stage";
 
 function parseQueryInt(raw: string | null): number | undefined | "invalid" {
   if (raw === null) return undefined;
@@ -105,6 +93,12 @@ export async function handleRequestHistoryRoutes(ctx: ManagementContext): Promis
 async function readRequestHistory(ctx: ManagementContext, ready: () => Promise<void>): Promise<Response | null> {
   const { url, req, config } = ctx;
   if (url.pathname === "/api/request-history" && req.method === "GET") {
+    let classifierStage: ClassifierStageFilter | undefined;
+    try {
+      classifierStage = parseClassifierStageFilter(url.searchParams.getAll("classifierStage"));
+    } catch {
+      return jsonResponse({ error: { code: "invalid_classifier_stage", message: "classifierStage must be specified once as all, stage1, or stage2" } }, 400, req, config);
+    }
     const statusRaw = parseQueryInt(url.searchParams.get("status"));
     if (statusRaw === "invalid") {
       return jsonResponse({ error: { code: "invalid_status", message: "status must be an integer from 100 to 599" } }, 400, req, config);
@@ -150,6 +144,7 @@ async function readRequestHistory(ctx: ManagementContext, ready: () => Promise<v
       if (cursor !== null && decodeHistoryCursor(cursor) === null) throw new InvalidCursorError();
       await ready();
       const page = await queryRequestHistory({
+        classifierStage,
         provider: url.searchParams.get("provider")?.trim() || undefined,
         model: url.searchParams.get("model")?.trim() || undefined,
         requestedModel: url.searchParams.get("requestedModel")?.trim() || undefined,
@@ -172,6 +167,7 @@ async function readRequestHistory(ctx: ManagementContext, ready: () => Promise<v
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
         hasMore: page.hasMore,
         history: usageHistoryMetadata(),
+        ...(classifierStage !== undefined ? { classifierStage } : {}),
         index: {
           schemaVersion: page.meta.schemaVersion,
           indexedRows: page.meta.indexedRows,
@@ -214,8 +210,6 @@ async function readRequestHistory(ctx: ManagementContext, ready: () => Promise<v
       return jsonResponse({
         requestId,
         routeDecision: trace,
-        // The account decision belongs in the why-this-route answer: a rebound with its cause is
-        // the difference between "the pool moved this conversation" and "this is a new session".
         affinity: entry.affinity
           ? { move: entry.affinity, reason: entry.affinityReason ?? null }
           : null,

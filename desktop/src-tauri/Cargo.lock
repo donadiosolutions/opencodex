@@ -2633,12 +2633,16 @@ dependencies = [
 
 [[package]]
 name = "opencodex-desktop"
-version = "2.100.35"
+version = "2.100.40"
 dependencies = [
  "base64 0.22.1",
  "dbus",
  "hmac",
  "reqwest 0.12.24",
+ "reqwest 0.13.5",
+ "ring",
+ "rustls",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

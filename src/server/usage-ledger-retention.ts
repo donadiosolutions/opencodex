@@ -1,4 +1,3 @@
-/** The serving owner schedules ledger maintenance; appends never scan the ledger. */
 import { existsSync } from "node:fs";
 import type { OcxConfig } from "../types";
 import { usageLedgerStoredBytes } from "../usage/ledger-file";
@@ -94,7 +93,6 @@ export function configureUsageLedger(config: UsageLedgerSettings): void {
   schedule(Math.max(250, nextRun - Date.now()));
 }
 
-/** Start lossless compression, or finish what an earlier run already started. */
 export async function startConfiguredLedgerCompaction(isIdle: () => boolean): Promise<UsageLedgerCompaction | null> {
   if (!usesSegmentedLedger()) return null;
   const epoch = generation;

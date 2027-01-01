@@ -23,9 +23,7 @@ export interface PreparedCodexWsRequest {
   canonical: boolean;
   /** Original per-frame identity metadata, before handshake headers are projected. */
   frameTurnMetadata?: unknown;
-  /** The body is a complete streaming create without connection-bound state, so HTTP/SSE can carry it. */
   replayableOverHttp: boolean;
-  /** The request's model id, when the body names one: a model the relayed metadata may report. */
   model?: string;
 }
 
