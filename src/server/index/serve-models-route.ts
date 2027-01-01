@@ -18,6 +18,7 @@ import { resolveAdmittedCodexModelEntitlements } from "../../codex/model-entitle
 import { CatalogGatherBusyError } from "../../codex/catalog/provider-fetch";
 import { formatErrorResponse } from "../../bridge";
 import {
+  corsHeaders,
   isAllowedRequestOrigin,
   jsonResponse,
   resolveApiAuth,
@@ -49,6 +50,25 @@ import {
   grokEffortFields,
   modelCapabilityFields,
 } from "../models-capabilities";
+
+async function codexCatalogResponse(catalog: unknown, req: Request, policy: RequestPolicyView): Promise<Response> {
+  const headers = new Headers(corsHeaders(req, policy));
+  headers.set("Content-Type", "application/json");
+  headers.append("Vary", "Accept-Encoding");
+  const json = JSON.stringify(catalog);
+  const acceptsZstd = req.headers.get("Accept-Encoding")?.split(",").some(value => {
+    const match = /^zstd(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(value.trim());
+    return match !== null && Number(match[1] ?? 1) > 0;
+  });
+  if (acceptsZstd && json.length >= 4096) {
+    const compressed = await Bun.zstdCompress(json, { level: 3 }).catch(() => undefined);
+    if (compressed) {
+      headers.set("Content-Encoding", "zstd");
+      return new Response(compressed, { headers });
+    }
+  }
+  return new Response(json, { headers });
+}
 
 export async function serveDiscoveredModels(
   req: Request,
@@ -182,11 +202,11 @@ export async function serveDiscoveredModels(
   }
   if (url.searchParams.has("client_version")) {
     const { buildCodexModelList } = await import("../codex-model-list");
-    return jsonResponse(buildCodexModelList({
+    return codexCatalogResponse(buildCodexModelList({
       config, nativeSlugs, availableAccountNativeSlugs, accountNativeSlugs,
       accountNativeSlugsBySelector, goOrdered, exactComboSlugs, accountSelectors,
       suppressedBareNativeSlugs, disabledModels, roster: { snapshot: modelEntitlements, accountTargets }, bareEligibleAccountIds,
-    }), 200, req, policy);
+    }), req, policy);
   }
   const nativeLimits = nativeContextLimits(config);
   const nativeContextInput = (metadataId: string) => {

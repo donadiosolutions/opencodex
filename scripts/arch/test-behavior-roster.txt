@@ -580,6 +580,7 @@
 1	Codex discovery applies the OpenAI context cap to native rows (#1430)
 1	Codex discovery bounds proven custom Astra before any disk sync including a gateway namesake
 1	Codex discovery exposes the observed native as a selector row plus one global bare row
+1	Codex discovery negotiates zstd without changing the catalog or CORS variation
 1	Codex discovery restores account rows for supported natives hidden on disk
 1	Codex login aliases target the native provider and no-wait advice is explicitly future work
 3	Codex native compact %s retains structural hosted history, native ciphertext and official compact output

@@ -73,6 +73,11 @@ ocx connect status
 ocx sync
 ```
 
+On slow links, allow the relay to forward `Accept-Encoding` and `Content-Encoding`.
+For `GET /v1/models?client_version=…`, the Hub compresses large catalogs when
+Codex advertises `zstd`. This helps discovery finish before Codex falls back to
+its bundled model list.
+
 Stopping a hub preserves its server catalog for clients that sync after restart. If local Codex
 still uses that file through `model_catalog_json`, shutdown restores its native rows. Before and after
 an upgrade, compare routed model slugs in authenticated `GET /v1/catalog` responses. A healthy
