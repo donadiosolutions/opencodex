@@ -1118,6 +1118,7 @@
 1	Responses passthrough sends idle comments after response.created
 1	Responses provenance follows each exact declaration independently
 1	Responses provenance survives registry enrichment and actual route and catalog capture
+1	Responses recognizes only the bearer admitted by the Link listener
 1	Responses secret failure during A->B refuses instead of throwing or sending B
 1	Responses translated error envelope remains unchanged
 1	Responses: empty session header does not suppress valid thread-id over Hermes fallback

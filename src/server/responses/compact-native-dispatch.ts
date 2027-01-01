@@ -293,7 +293,7 @@ export async function sendCompactAttempt(
     attemptForSend = built.parsed ? { outboundBody: text, parsed: built.parsed } : undefined;
     return text;
   };
-  const keyedDispatchOverride: NonNullable<Parameters<typeof providerFetch>[2]>["dispatchOverride"] = async (_input, init, execute, reacquirePacing) => {
+  const keyedDispatchOverride: NonNullable<Parameters<typeof providerFetch>[2]>["dispatchOverride"] = async (_input, init, execute, _onHttpDispatch, reacquirePacing) => {
     const refreshed = await refreshCompactApiKeySelection(ctx, sendProvider, sendHeaders, reacquirePacing);
     sendProvider = refreshed.provider;
     sendHeaders = wireHeaders = refreshed.headers;

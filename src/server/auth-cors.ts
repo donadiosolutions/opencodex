@@ -22,11 +22,7 @@ import {
   retryOnResetPolicyConfigError,
   sanitizeModelCostsForDisplay,
 } from "../config";
-import {
-  providerModelPriceReferencesConfigError,
-  sanitizeModelPriceReferencesForDisplay,
-} from "../config/schema/leaf-validators";
-import { priceMultiplierConfigError } from "../config/schema/leaf-validators";
+import { priceMultiplierConfigError, providerModelPriceReferencesConfigError, sanitizeModelPriceReferencesForDisplay } from "../config/schema/leaf-validators";
 import { apiKeyStatus } from "./api-key-budgets/policy";
 import {
   apiKeyTransportConfigError,
@@ -668,8 +664,11 @@ export function resolveDurableReplayPrincipal(
     .digest("hex");
 }
 
-export function isDataPlaneAdmissionSecret(token: string, config: OcxConfig): boolean {
-  return resolveDataPlaneAdmissionSecret(token, config) !== null;
+export function isDataPlaneAdmissionSecret(token: string, config: OcxConfig, admission?: DataPlaneAdmission): boolean {
+  // Link leases exist only on the admitting listener. Bind its proof to this exact bearer.
+  return (admission?.kind === "configured" && admission.source === "bearer"
+    && admission.contextPrincipalId === mintContextPrincipal("configured", admission.keyId, token.trim()))
+    || resolveDataPlaneAdmissionSecret(token, config) !== null;
 }
 
 /** Recognition must not lapse with admission. */

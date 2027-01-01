@@ -5,7 +5,9 @@ import { join } from "node:path";
 import type { OcxConfig } from "../../src/types";
 import { linkStorePath } from "../../src/link/paths";
 import { emptyLinkStore, writeLinkStore } from "../../src/link/store";
-import { requestPolicyView, resolveApiAuth } from "../../src/server/auth-cors";
+import { requestPolicyView, resolveApiAuth, resolveResponsesApiAuth } from "../../src/server/auth-cors";
+import { leaseKeyFingerprint } from "../../src/lib/link-lease-keys";
+import { captureResponsesIngressCredentialOwnership } from "../../src/server/responses/core-auth";
 import { installIsolatedCodexHome, type IsolatedCodexHome } from "../helpers/isolated-codex-home";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
 import { repoPath } from "../helpers/repo-root";
@@ -337,4 +339,23 @@ describe("hub-link admission", () => {
       expect(await linkHead.text()).toBe("");
     },
   );
+});
+
+test("Responses recognizes only the bearer admitted by the Link listener", () => {
+  const live = config();
+  const token = "ocx_data_lease_fixture";
+  const listener = requestPolicyView(live, "opencodex-link.invalid", {
+    allowedKeyIds: new Set(), leaseKeys: [{ keyId: LINKED_ID, fingerprint: leaseKeyFingerprint(token) }],
+  });
+  const req = new Request("http://localhost/v1/responses", { headers: { authorization: "Bearer " + token } });
+  expect(resolveResponsesApiAuth(req, live)).toBeNull();
+  const admission = resolveResponsesApiAuth(req, listener);
+  if (admission?.kind !== "configured") throw new Error("Expected a Link admission");
+  const capture = (value: string) => captureResponsesIngressCredentialOwnership(
+    new Headers({ authorization: "Bearer " + value }), live, { admission },
+  );
+  expect(capture(token)).toMatchObject({
+    authorizationBearerIsProxySecret: true, authorizationBearerIsDataPlaneSecret: true, requestScopedMainCredential: false,
+  });
+  expect(capture(token + "_other").authorizationBearerIsDataPlaneSecret).toBe(false);
 });

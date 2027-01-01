@@ -79,7 +79,7 @@ export function captureResponsesIngressCredentialOwnership(
     authorizationBearerIsProxySecret: options.authorizationBearerIsProxySecret
       ?? (!!inboundBearer && isProxyAdmissionSecret(inboundBearer, config)),
     authorizationBearerIsDataPlaneSecret: options.authorizationBearerIsDataPlaneSecret
-      ?? (!!inboundBearer && isDataPlaneAdmissionSecret(inboundBearer, config)),
+      ?? (!!inboundBearer && isDataPlaneAdmissionSecret(inboundBearer, config, options.admission)),
   };
 }
 

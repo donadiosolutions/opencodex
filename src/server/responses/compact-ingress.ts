@@ -24,7 +24,7 @@ import { evidenceFromBody } from "../../routing/request-evidence";
 import type { OcxConfig, OcxParsedRequest, OcxProviderConfig } from "../../types";
 import type { CapturedAdmissionPolicy } from "../../types/admission-policy";
 import { AdmissionModelDeniedError, admissionModelDeniedResponse, assertRouteAllowedByScope, projectAdmissionModelDeniedLog, resolveAdmissionModelScope } from "../admission-model-scope";
-import { ForwardAdmissionCredentialError, hasForwardableCodexBearer, resolveContextPrincipal, validateForwardAdmissionCredential, type DataPlaneAdmission } from "../auth-cors";
+import { ForwardAdmissionCredentialError, resolveContextPrincipal, validateForwardAdmissionCredential, type DataPlaneAdmission } from "../auth-cors";
 import { captureAdmissionPolicy } from "../capture-admission-policy";
 import { parseFastOnlyRowId } from "../fast-row";
 import { providerCapabilityRefusal } from "../provider-capability-refusal";
@@ -33,6 +33,7 @@ import type { RequestLogContext } from "../request-log";
 import { reasoningReplayConversationIdFromResponsesRequest, sessionIdHeaderFromRequest, sessionLaneIdFromRequest } from "../request-log-conversation";
 import { redactHostedImageDisplayPaths } from "../responses-hosted-image-display";
 import { accountChangeFileReferenceRefusal, applyAccountChangeConversationStateScrub, conversationStateBindingFromAuth } from "./account-change-state";
+import { captureResponsesIngressCredentialOwnership, codexRouteCredentialOwnership } from "./core-auth";
 import { prepareDaybreakSelection } from "./codex-daybreak-wire";
 import { warnEagerCodexToolCatalog } from "./codex-tool-catalog";
 import { recallComboForLane } from "./combo-session-recall";
@@ -68,6 +69,7 @@ export interface ParsedCompactIngress {
 }
 
 function applyCompactRouteMetadata(args: {
+  ownership: ReturnType<typeof captureResponsesIngressCredentialOwnership>;
   req: Request;
   config: OcxConfig;
   logCtx: RequestLogContext;
@@ -117,8 +119,9 @@ function applyCompactRouteMetadata(args: {
     && isCodexReserveRequestEligible(config, admission)
     && isCanonicalOpenAiForwardProvider(route.provider);
   const compactAccountMode = route.codexAccountMode ?? (nativeBlue ? "direct" : undefined);
-  const substituteMainCredential = admission?.source === "bearer" && (compactAccountMode !== undefined || customReserveForward);
-  const requestScopedMainCredential = compactAccountMode !== undefined && !substituteMainCredential && hasForwardableCodexBearer(req.headers, config);
+  const { substituteMainCredential, requestScopedMainCredential } = codexRouteCredentialOwnership(
+    req.headers, config, { ...route, codexAccountMode: compactAccountMode }, { admission, ...args.ownership },
+  );
   if (compactAccountMode === "direct" && !substituteMainCredential) {
     try { validateForwardAdmissionCredential(req.headers, config); }
     catch (err) {
@@ -139,6 +142,10 @@ export async function parseAndRouteCompactRequest(
   admission: DataPlaneAdmission | undefined,
   baseOptions: CompactIngressOptions,
 ): Promise<ParsedCompactIngress | Response> {
+  const ownership = captureResponsesIngressCredentialOwnership(req.headers, config, { admission });
+  if (ownership.authorizationBearerIsProxySecret && !ownership.authorizationBearerIsDataPlaneSecret) {
+    return formatErrorResponse(401, "authentication_error", "OpenCodex API credentials cannot be forwarded upstream");
+  }
   let options: CompactIngressOptions = {
     ...baseOptions,
     advisorAdmissionPolicy: baseOptions.advisorAdmissionPolicy ?? captureAdmissionPolicy(config, admission),
@@ -200,7 +207,7 @@ export async function parseAndRouteCompactRequest(
     return formatErrorResponse(404, "invalid_request_error", err instanceof Error ? err.message : String(err));
   }
   return applyCompactRouteMetadata({
-    req, config, logCtx, admission, options, clientModelLabel,
+    ownership, req, config, logCtx, admission, options, clientModelLabel,
     raw: raw as ParsedCompactIngress["raw"], compactTier, compactFastRow, compactRequestedModel, route,
   });
 }

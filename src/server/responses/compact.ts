@@ -102,7 +102,7 @@ async function resolveNativeCompactAuth(args: {
 }): Promise<Response | { authCtx: CodexAuthContext; compactProvider: OcxProviderConfig; headers: Headers }> {
   const { req, config, logCtx, turnAdmissionLease, admission, ingress } = args;
   const { route, raw, selectedModelId, nativeBlue, compactFastRow, compactTier, customReserveForward, substituteMainCredential, requestScopedMainCredential, options } = ingress;
-  const compactAccountMode = route.codexAccountMode ?? (nativeBlue ? "direct" : undefined);
+  const compactAccountMode = ingress.compactAccountMode ?? (substituteMainCredential && !customReserveForward ? "direct" : undefined);
   let authCtx: CodexAuthContext = { kind: "main", accountId: null };
   let compactProvider = route.provider;
   const headers = new Headers({ "content-type": "application/json" });
