@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { atomicWriteFile, isMissingPathError } from "../config/atomic-write";
@@ -9,6 +10,7 @@ import {
   UNPROVABLE_OWNER_SCOPE,
 } from "../lib/process-holder.mjs";
 import { openVerifiedPidfd } from "../service/health-sentinel-linux";
+import { observeOwnedTunnel, spawnOwnedNode, type TunnelObservation } from "../runtime/owned-processes";
 import type { OcxClaudeRemoteHostConfig } from "../types";
 
 /**
@@ -88,6 +90,14 @@ export function buildClaudeRemoteTunnelArgv(options: BuildRemoteTunnelArgvOption
     "--",
     host,
   ];
+}
+
+function tunnelKey(host: string): string {
+  return "claude:" + createHash("sha256").update(host).digest("hex");
+}
+
+export function observeClaudeRemoteTunnel(configDir: string, host: string): TunnelObservation {
+  return observeOwnedTunnel(configDir, tunnelKey(host));
 }
 
 export interface RemoteTunnelPidRecord {
@@ -250,12 +260,12 @@ export function watchTunnelChildExit(
   child.on("error", () => { if (child.pid === undefined) finish(1, null); });
 }
 
-function defaultTunnelSpawn(argv: readonly string[]): TunnelChildProcess {
+function defaultTunnelSpawn(argv: readonly string[], host: string): TunnelChildProcess {
   const [command, ...args] = argv;
-  const child = spawn(command!, args, {
+  const child = spawnOwnedNode("ssh", () => spawn(command!, args, {
     stdio: ["ignore", "ignore", "pipe"],
     shell: false,
-  });
+  }), tunnelKey(host));
   let stderr = "";
   child.stderr?.on("data", chunk => {
     if (stderr.length < 2048) stderr += chunk.toString("utf8");
@@ -326,7 +336,6 @@ export function createClaudeRemoteTunnelSupervisor(
   options: ClaudeRemoteTunnelSupervisorOptions = {},
 ): ClaudeRemoteTunnelSupervisor {
   const configDir = options.configDir ?? getConfigDir();
-  const spawnImpl = options.spawnImpl ?? defaultTunnelSpawn;
   const baseBackoffMs = options.baseBackoffMs ?? DEFAULT_TUNNEL_BASE_BACKOFF_MS;
   const maxBackoffMs = options.maxBackoffMs ?? DEFAULT_TUNNEL_MAX_BACKOFF_MS;
   const stableAfterMs = options.stableAfterMs ?? DEFAULT_TUNNEL_STABLE_AFTER_MS;
@@ -412,7 +421,7 @@ export function createClaudeRemoteTunnelSupervisor(
 
     let child: TunnelChildProcess;
     try {
-      child = spawnImpl(argv);
+      child = options.spawnImpl ? options.spawnImpl(argv) : defaultTunnelSpawn(argv, entry.host);
     } catch (error) {
       entry.state = "failed";
       entry.lastError = error instanceof Error ? error.message : String(error);

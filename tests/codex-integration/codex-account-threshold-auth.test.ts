@@ -224,7 +224,7 @@ describe("Codex account thresholds preserve auth fences", () => {
     const headers = new Headers({ authorization: "Bearer pool-b", "chatgpt-account-id": "pool-b" });
     const stored = { accountId: "pool-b", credentialIdentity: credentials[1]!.credentialIdentity };
     expect(daybreakGrantStillCurrent(headers, model, stored)).toBeTrue();
-    saveCodexAccountCredential("pool-b", { accessToken: "replacement", refreshToken: "fixture", expiresAt: Date.now() + 300_000, chatgptAccountId: "changed" });
+    saveCodexAccountCredential("pool-b", { accessToken: "replacement", refreshToken: "fixture", expiresAt: Date.now() + 60 * 60_000, chatgptAccountId: "changed" });
     expect(daybreakGrantStillCurrent(headers, model, stored)).toBeFalse();
     expect(cachedCodexDaybreakModelOptions(cfg)).toEqual(["gpt-5.6-sol"]);
     expect(fetches).toBe(2);
@@ -240,7 +240,7 @@ describe("Codex account thresholds preserve auth fences", () => {
       saveCodexAccountCredential(id, {
         accessToken: `${id}-token`,
         refreshToken: `${id}-refresh`,
-        expiresAt: Date.now() + 5 * 60_000,
+        expiresAt: Date.now() + 60 * 60_000,
         chatgptAccountId: `${id}-account`,
       });
     }
@@ -286,7 +286,7 @@ describe("Codex account thresholds preserve auth fences", () => {
     saveCodexAccountCredential("pool-a", {
       accessToken: "pool-token",
       refreshToken: "pool-refresh",
-      expiresAt: Date.now() + 5 * 60_000,
+      expiresAt: Date.now() + 60 * 60_000,
       chatgptAccountId: "pool-account",
     });
     setAccountQuotaFromParsed("pool-a", { weeklyPercent: 100 });
@@ -334,7 +334,7 @@ describe("Codex account thresholds preserve auth fences", () => {
     saveCodexAccountCredential("pool-a", {
       accessToken: "pool-token",
       refreshToken: "pool-refresh",
-      expiresAt: Date.now() + 5 * 60_000,
+      expiresAt: Date.now() + 60 * 60_000,
       chatgptAccountId: "pool-account",
     });
     setAccountQuotaFromParsed(MAIN_CODEX_ACCOUNT_ID, { weeklyPercent: options.mainWeeklyPercent });
@@ -662,7 +662,7 @@ describe("Codex account thresholds preserve auth fences", () => {
       saveCodexAccountCredential("pool-a", {
         accessToken: "pool-token",
         refreshToken: "pool-refresh",
-        expiresAt: Date.now() + 5 * 60_000,
+        expiresAt: Date.now() + 60 * 60_000,
         chatgptAccountId: "pool-account",
       });
       setAccountQuotaFromParsed("pool-a", { weeklyPercent: 100 });

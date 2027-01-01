@@ -1,11 +1,6 @@
 import type { GatewayInboundProtocol } from "../api-access-models";
 
-/**
- * Per-key usage as the server rolls it up. A discriminated union: when two config
- * entries share an id there is no per-key total, and an optional flag beside
- * `requests7d: 7` would invite rendering the 7 anyway.
- */
-export type ApiKeyUsage =
+type ApiKeyUsage =
   | { ambiguous: true }
   | { ambiguous?: false; requests7d: number; totalRequests: number; lastUsedAt?: string };
 
@@ -18,24 +13,88 @@ export interface ApiKeyEntry {
   /** Always present from the server; zeroes are a real answer. Whether anything
    *  is attributable at all is the response-level `attributionSince`. */
   usage: ApiKeyUsage;
+  /** Absent from a server that predates key policies; read as active. */
+  status?: ApiKeyStatus;
+  allowedProviders?: string[];
+  allowedModels?: string[];
+  allowMeteredComboTargets?: boolean;
+  disabled?: boolean;
+  expiresAt?: string;
+  budgets?: ApiKeyBudgetStatus[];
 }
 
-/**
- * Outcome of a stored-key reveal. `denied` is the server's standing answer to a
- * dashboard session without stored-secret authority — a loopback session may
- * list masked keys but cannot disclose one until the operator pairs this
- * browser or signs in through a trusted identity. `failed` is the transient
- * remainder: timeout, unreachable server, malformed answer.
- */
+export type ApiKeyStatus = "active" | "disabled" | "expired";
+export type ApiKeyBudgetMetric = "usd" | "tokens" | "requests";
+export type ApiKeyBudgetPeriod = "day" | "week" | "month" | "total";
+
+/** A budget as `PATCH /api/keys` accepts it. */
+export interface ApiKeyBudget {
+  id?: string;
+  metric: ApiKeyBudgetMetric;
+  limit: number;
+  period: ApiKeyBudgetPeriod;
+  provider?: string;
+  model?: string;
+}
+
+/** A budget as `GET /api/keys` reports it, with its consumption over the current period. */
+export interface ApiKeyBudgetStatus extends ApiKeyBudget {
+  id: string;
+  used: number;
+  unpricedRequests: number;
+  periodStart: string | null;
+  resetsAt: string | null;
+  exhausted: boolean;
+  unavailable?: "importing" | "storage" | "unrecovered";
+  /** Earlier usage whose logged provider is ambiguous, left out of `used`, in the budget's unit. */
+  ambiguous?: number;
+}
+
+/** The policy fields a detail section edits. `null` clears a field. */
+export interface ApiKeyPolicyPatch {
+  allowedProviders?: string[] | null;
+  allowedModels?: string[] | null;
+  allowMeteredComboTargets?: boolean;
+  disabled?: boolean;
+  expiresAt?: string | null;
+  budgets?: ApiKeyBudget[] | null;
+  /** Accept that usage lost in a restart stays uncounted, reopening the budgets it closed. */
+  acceptMissingBudgetUsage?: true;
+}
+
+/** Budgets one key may hold; the server's `MAX_API_KEY_BUDGETS` refuses a longer list. */
+export const MAX_API_KEY_BUDGETS = 32;
+/** Largest budget limit the server's budget schema accepts. */
+export const MAX_API_KEY_BUDGET_LIMIT = 1e12;
+
+export type ApiKeyPolicySaveFailure = { kind: "rejected"; reason?: string } | { kind: "failed" };
+
+export type ApiKeyPolicySaveResult = { ok: true } | ({ ok: false } & ApiKeyPolicySaveFailure);
+
+/** Budgets the GUI can render; a malformed list from an unexpected server renders as none. */
+export function readBudgetStatuses(value: unknown): ApiKeyBudgetStatus[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((budget): budget is ApiKeyBudgetStatus => !!budget && typeof budget === "object"
+    && typeof (budget as ApiKeyBudgetStatus).id === "string"
+    && typeof (budget as ApiKeyBudgetStatus).limit === "number"
+    && typeof (budget as ApiKeyBudgetStatus).used === "number"
+    && ["usd", "tokens", "requests"].includes((budget as ApiKeyBudgetStatus).metric)
+    && ["day", "week", "month", "total"].includes((budget as ApiKeyBudgetStatus).period));
+}
+
+/** The budget closest to its limit, which the key list shows as the key's headline. */
+export function mostUsedBudget(budgets: readonly ApiKeyBudgetStatus[]): ApiKeyBudgetStatus | undefined {
+  let best: ApiKeyBudgetStatus | undefined;
+  for (const budget of budgets) {
+    if (!best || budget.used / budget.limit > best.used / best.limit) best = budget;
+  }
+  return best;
+}
+
 export type RevealKeyResult =
   | { ok: true; key: string }
   | { ok: false; kind: "denied" | "failed" };
 
-/**
- * A usage object the GUI can actually render. Coercing a malformed one to zeroes
- * would state "used zero times" about data we could not read — the exact false
- * confidence `attributionSince` exists to avoid.
- */
 export function isApiKeyUsage(value: unknown): value is ApiKeyUsage {
   if (!value || typeof value !== "object") return false;
   const usage = value as Record<string, unknown>;
@@ -85,10 +144,6 @@ export type ApiSurfacesInfo = Record<GatewayInboundProtocol, ApiSurfaceInfo> & {
 const SURFACE_SOURCES = new Set<ApiSurfaceSource>(["fixed", "default", "api-surfaces", "claude-code-legacy", "invalid"]);
 const SURFACE_NAMES = ["responses", "chat", "messages"] as const satisfies readonly GatewayInboundProtocol[];
 
-/**
- * `surfaces` from the keys payload, or `undefined` when an older server sent none or the value
- * is unusable. Callers fall back to the pre-surfaces display rather than inventing a state.
- */
 export function parseApiSurfaces(value: unknown): ApiSurfacesInfo | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -154,7 +209,7 @@ export function isAudioApiInfo(value: unknown, baseUrl: string): value is AudioA
   } catch { return false; }
 }
 
-export type ModelTestState = "idle" | "testing" | "ok" | "error";
+type ModelTestState = "idle" | "testing" | "ok" | "error";
 export interface ModelTestResult { state: ModelTestState; detail?: string }
 /** Per model, per protocol: a result belongs to the chip that produced it. */
 export type ModelTests = Record<string, Partial<Record<GatewayInboundProtocol, ModelTestResult>>>;
@@ -181,11 +236,11 @@ export function deriveApiEndpoints(endpoint: string): ApiEndpointInfo {
 }
 
 export function formatCreatedDate(iso: string, localeTag?: string): string {
-  // A hand-edited config can carry a non-string createdAt, which the server
-  // salvages to "" rather than discarding a working key. Rendering that as
-  // "Invalid Date" states something false about the key; an em dash says the
-  // one true thing, which is that we do not know when it was created.
   const parsed = new Date(iso);
   if (!iso || Number.isNaN(parsed.getTime())) return "—";
   return parsed.toLocaleDateString(localeTag);
+}
+/** Identity of a key's saved access. The access section remounts on a change, resetting its draft. */
+export function apiKeyAccessSignature(entry: ApiKeyEntry): string {
+  return JSON.stringify([entry.id, entry.allowedModels ?? [], entry.allowedProviders ?? [], entry.allowMeteredComboTargets === true]);
 }

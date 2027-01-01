@@ -66,7 +66,7 @@ beforeEach(() => {
     saveCodexAccountCredential(id, {
       accessToken: `token-${id}`,
       refreshToken: `refresh-${id}`,
-      expiresAt: Date.now() + 300_000,
+      expiresAt: Date.now() + 3_600_000,
       chatgptAccountId: `account-${id}`,
     });
   }

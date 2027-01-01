@@ -28,6 +28,8 @@ export interface ProvidersConfig {
     discovery?: import("../models-groups").ProviderDiscoverySummary;
     note?: string;
     codexAccountMode?: "direct" | "pool";
+    restrictToLocalInteractive?: boolean;
+    quotaPolling?: boolean;
     xaiResponsesOptInState?: boolean | "mixed";
   }>;
 }
@@ -41,13 +43,6 @@ export interface OAuthStatus {
   hint?: import("../components/login-url-block").LoginHintData;
   needsReauth?: boolean;
   activeAccountId?: string | null;
-}
-
-export interface ProviderQuotaReport {
-  provider: string;
-  quota: import("../codex-quota-utils").AccountQuota;
-  source: string;
-  updatedAt: number;
 }
 
 export interface OAuthAccount {
@@ -70,13 +65,14 @@ const OAUTH_LABELS: Record<string, string> = {
   cursor: "Cursor",
   // Brand only: the experimental/use-at-your-own-risk notice is localized in the login warning.
   zed: "Zed Hosted AI",
-  // Accounts rows title through this map, not `formatProviderDisplayName`.
-  // Without an entry the row reads its raw id. `devin-cli` needs no entry:
-  // it is a deprecated alias that startup migration rewrites to `devin`, so a
-  // stored row can never reach this map under the old id.
   devin: "Devin",
   "dsh-account": "DeepSeek Account (DSH)",
   "workbuddy-ai": "WorkBuddy AI",
+  "command-code": "Command Code - Auth",
+  "orcarouter-oauth": "OrcaRouter - Auth",
+  kiro: "Kiro (AWS CodeWhisperer)",
+  "m365-copilot": "Microsoft 365 Copilot",
+  nous: "Nous Portal",
 };
 
 export const oauthLabel = (id: string) => OAUTH_LABELS[id] ?? id;

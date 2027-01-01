@@ -22,7 +22,7 @@ strict write diagnostics reject unsupported field locations.
 disables local Claude CLI import and continuity. `src/oauth/store-anthropic-instance.ts`
 checks cross-instance token fingerprints and bearer-bound UUID proofs inside the
 existing auth-store write lock. Display identities do not establish a duplicate.
-Refresh intent paths and credential-owner checks retain the actual instance.
+Paths of older refresh intents and credential-owner checks retain the actual instance.
 Pool 2 config publication rechecks the latest provider row under the config mutation
 lock; a collision preserves the custom row and reports any already-written orphan
 credential. No default-provider change accompanies that publication. CLI preflight checks raw
@@ -59,7 +59,7 @@ identities are omitted from both labels in masked mode.
 Claude email metadata from the catalog/Add Provider account-status projection without mutating
 the source OAuth status; generic/custom account-status labels remain intact. The current quota section keeps
 that label even if usage is unavailable. Pro, Max 5x and Team retain the measured weekly window regardless
-of which is binding; an explicitly inactive session publishes no five-hour window. An explicitly null
+of which is binding; an explicitly inactive session publishes its five-hour reading for display only. An explicitly null
 five-hour bucket permits a session meter only when its finite measurement is explicitly active.
 
 `src/oauth/google-antigravity.ts` persists `loadCodeAssist`'s `paidTier.id`, falling back
@@ -200,7 +200,7 @@ preserves, `null` deletes and an instance sets; an unset choice is never written
 and the raw advisory projection in `src/providers/quota/anthropic-decision-windows.ts`. Recognized `limits`
 rows (`session`, `weekly_all`, and model-scoped `weekly_scoped`) supersede legacy counterparts before selection.
 Duplicates, malformed shared measurements, unknown kinds or families, and non-boolean active flags make family
-enumeration incomplete. A finite `weekly_all` reading informs routing and cooldown recovery even when inactive. An explicitly inactive `session` publishes no five-hour percent (no routing, exhaustion or legacy fallback); with a non-null legacy `five_hour` its real percent stays on the probe quota for cooldown recovery only.
+enumeration incomplete. A finite `weekly_all` reading informs routing and cooldown recovery even when inactive. An explicitly inactive `session` publishes no five-hour percent (no routing, exhaustion or legacy fallback), only a display row; with a non-null legacy `five_hour` its real percent stays on the probe quota for cooldown recovery only.
 With explicit legacy `five_hour: null`, a five-hour meter requires a finite session marked active.
 
 Usage-based seats such as Enterprise can report an undated monthly fallback from enabled `extra_usage`.
@@ -258,9 +258,8 @@ the provider row for Pool 2) and never recreates a deleted Pool 2 row.
 `persistAnthropicPoolPatch` takes a required instance for the durable mutation, the
 uncertain-save comparison and live publication; an unknown outcome returns 409
 `config_save_state_unknown`. `src/server/management/oauth-account-routes.ts` serves
-`/api/oauth/accounts/pool` and `/api/pool/settings` for both instances with DTO kind
-`anthropic` and the actual provider. An unconfigured Pool 2 is refused: 409 from
-`/api/oauth/accounts/pool` and 400 from `/api/pool/settings`, which has no pool kind for it.
+`GET/PUT /api/pool/settings` for both instances with DTO kind `anthropic` and the actual provider.
+An unconfigured Pool 2 has no pool kind and returns 400.
 
 `src/cli/account.ts` and its siblings accept `anthropic2` for pool, auto-switch, routes
 and account selection; `ocx account anthropic-reset-grants` keeps its syntax and adds
@@ -339,16 +338,16 @@ Shared-refresh adoption cannot copy proof to a new bearer. Provider refresh need
 The refresh owner captures login ID, token generation and identity metadata before observation.
 It rechecks them, pause/removal and selection revision after observation and inside serialized persistence.
 The CLI generation is re-read by an awaited `claudeCredentialGenerationCurrent`. A `different` or `unresolved` observation re-reads it once right after observation. Adoption skips that read and checks the generation only inside the serialized writer through `afterPrePersistRead`, so a rotation while the writer was queued is caught (the read is async, so the synchronous predicate only consumes its result and fails closed on a missing, unreadable, near-expiry or different generation). A read that arrives while a metadata probe holds the Keychain slot waits for that probe instead of reading as absent. Superseding writes win. An unresolved full rotation leaves the row and
-pending intent intact, without replaying a possibly consumed refresh or setting reauthentication solely from the identity failure.
-A proven different account may use its own stored refresh only when no pending intent blocks it. Intent cleanup follows successful durable adoption.
+its recovery record intact, without replaying a possibly consumed refresh or setting reauthentication solely from the identity failure.
+A proven different account may use its own stored refresh only when neither a record nor the list of used tokens blocks it.
 An unsent token request proven by structured `getaddrinfo` `ENOTFOUND` for the token host,
 with no outbound proxy configured in either the startup or current environment and a single
-HTTP/1.1 attempt without keep-alive reuse or redirect following, releases its intent as
-`pre-dispatch`. So does a refused first connection (#8577), in either transport's exact shape:
+HTTP/1.1 attempt without keep-alive reuse or redirect following, removes its record and
+may be repeated. So does a refused first connection (#8577), in either transport's exact shape:
 Bun fetch's `ECONNREFUSED` naming this token URL in `path` (direct or through an HTTP proxy that
 is not listening), or the SOCKS5 transport's node `ECONNREFUSED` on `syscall: "connect"` to its
 proxy. Redirects, message text, a refusal for another URL or outside connect, and every other
-transport failure keep the intent. `tests/oauth/oauth-refresh.test.ts` and
+transport failure keep the record. `tests/oauth/oauth-refresh.test.ts` and
 `tests/oauth/oauth-refresh-connection-refused.test.ts` cover this boundary.
 An already-expired identityless row whose old bearer no longer authenticates cannot establish
 continuity to a fully rotated pair automatically; explicit import can create a separate slot.
@@ -420,7 +419,7 @@ Native Messages, translated Responses, pre-output continuations and fetch search
 bridges may select an eligible sibling within the same instance under existing send
 and failover limits. Model routes and exclusions remain binding. Pool-off reactive
 recovery uses quota ordering. No eligible sibling preserves the original 401.
-Native `src/server/messages-native-oauth.ts` validates captured selection/revision and model route before admitting a proposed recovery sibling; ordinary active admission is retained when those proposal fences no longer match. Credential usability and selection CAS still precede physical dispatch.
+Native `src/server/messages-native-oauth.ts` validates captured selection/revision and model route before admitting a proposed recovery sibling; ordinary active admission is retained when those proposal fences no longer match. Credential usability and selection CAS still precede physical dispatch. With the pool enabled, native Messages and Responses keep a chosen account when only automatic rotation moved the selection since (`sameAutomaticSelectionLine` in `src/oauth/store.ts`): the pool moves the active account for every conversation it places, so another request must not take away an account that is still usable. This holds for the check before a send and for the CAS of a pool selection. A replacement proposed after a refusal still needs an unmoved selection and is otherwise chosen again, so one conversation stays together. A manual choice, pause, policy edit, removal or write by another process starts a new line and ends both. A native binding with a session key also stays current while its session affinity resolves to the same usable account. A pool selection takes its rotation turn in the same synchronous step (`takeAnthropicRotationTurn`), so conversations that start together are spread; until the commit, simultaneous requests of one new conversation share an in-memory placement that ends with the line. `tests/adapters/anthropic/anthropic-pool-concurrent-rotation.test.ts` runs many conversations at once, with and without 429s.
 Committed output disables this account-refusal branch. A new login clears the flag
 through existing registration. Recovery sends use the existing oauth-401 telemetry.
 
@@ -437,9 +436,9 @@ its unified reset or the sixty-second default; Retry-After retains precedence. F
 rejection does not assert shared exhaustion. A transient Retry-After pauses account admission
 without clearing affinity; a request gets one same-account wait up to one second and at most
 one eligible sibling detour. Timer rounding at the captured retry deadline permits that
-retry, while a concurrent admission-pause extension still blocks it. Headerless/invalid-hint
-refusals get at most one short same-account retry and never cool the roster or invent a
-client Retry-After. Main, pre-output continuation and sidecars share the request-local
+retry, while a concurrent admission-pause extension still blocks it. Headerless/invalid-hint refusals get at most one short same-account retry plus one eligible sibling
+detour (preserving conversation affinity, excluding already-tried accounts) without cooling the
+roster or inventing Retry-After. Main, pre-output continuation and sidecars share the request-local
 allowance and physical-send budget. Cancellation, ambiguous-send markers, replaced credentials
 and committed streaming output forbid replay. Inline retries add a send to the current attempt.
 Native Messages, translated Responses, continuations and sidecars split the attempt on a credential change.
@@ -456,10 +455,10 @@ a 403 entry is an entitlement refusal, an admission pause is a transient throttl
 exclusion is spent quota unless its revalidation send is in flight. Ties go to the transient hold.
 The refusal carries `usageLimit` only when no route candidate is eligible and every held account is
 on spent quota. Its `resetsAt` is computed apart from admission order: an account reopens when the
-last of its quota holds' upstream windows resets (`quotaResetAt`, recorded only when every rejected
+last of its quota holds' upstream windows resets (`quotaReset`, recorded only when every rejected
 window carried a reset, even when Retry-After set the deadline; or the family window reset), and the
-pool reports the earliest such account. It is null when any held account's reset is unknown.
-Retry-After remains the admission deadline.
+pool reports the earliest such account. It is null when any held account's reset is unknown. Its optional `window` names what that reset reopens; a refusal that marked no window rejected takes it from the upstream representative claim.
+Retry-After remains the admission deadline. A known reset and window also reach Messages clients as unified status, reset and representative-claim headers, without which Claude Code reads the 429 as a server throttle and never arms its automatic continue. Responses clients and combo children get none.
 
 `anthropicPoolCooldownResponse` in `src/server/responses/core-errors.ts` answers a usage limit with
 `formatUsageLimitReachedResponse` (`src/bridge/errors.ts`): 429, `usage_limit_reached` type and

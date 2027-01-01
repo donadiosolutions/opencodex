@@ -1,124 +1,11 @@
 import { USAGE_APPS, USAGE_LEGACY_WIRES, usageAppFromKey, usageAppKey } from "./app-breakdown";
 import { normalizeUsageClientName } from "./client";
-import type { UsageSummaryTotals, UsageSurface } from "./summary";
-import type { UsageSourceFilter } from "./source-filter";
-import type { UsageTimeWindow } from "./time-range";
+import type {
+  NormalizedUsageFilter, UsageAccountAccumulator, UsageModelAccumulator, UsageModelOverlap, UsagePartition,
+  UsagePartitionSnapshot, UsageSummarySnapshot,
+} from "./summary-contract";
 
-export type UsagePartitionSurface = Exclude<UsageSurface, "all"> | "other";
-export type UsageAccumulatorMode = "exact" | "row-unique";
-
-export interface UsageRequestCounts {
-  requests: number;
-  measuredRequests: number;
-  reportedRequests: number;
-  estimatedRequests: number;
-  pricedRequests: number;
-  unpricedRequests: number;
-}
-
-export interface UsageModelOverlap {
-  models: ReadonlyArray<readonly [modelKey: string, requestFacts: number]>;
-  count: number;
-  /** Earlier rollups derive measurement from status instead of an explicit bit. */
-  measuredFacts?: true;
-}
-
-export interface UsageModelAccumulator {
-  provider: string;
-  model: string;
-  resolvedModel?: string;
-  hasUnresolvedRequestedModel?: true;
-  firstSeen: number;
-  attemptCount: number;
-  dayTotalTokens: number;
-  summaryTotalTokens: number;
-  /** Absent when an earlier rollup omitted these attribution measurements. */
-  measurement?: { attempts: number; totalTokens: number };
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadInputTokens: number;
-  cacheCreationInputTokens: number;
-  cacheObserved: boolean;
-  /** Input tokens from attributions with OBSERVED cache detail; the hit-rate denominator. */
-  cacheObservedInputTokens: number;
-  throughputOutputTokens: number;
-  throughputDurationMs: number;
-  throughputSamples: number;
-  estimatedCostUsd?: number;
-  requestCounts: UsageRequestCounts;
-  requestFacts?: Map<number, number>;
-}
-
-export interface UsageAccountAccumulator {
-  accountLogLabel: string;
-  ambiguous: boolean;
-  firstSeen: number;
-  requests: number;
-  requestIds?: Set<number>;
-  attemptCount: number;
-  measuredAttempts: number;
-  reportedAttempts: number;
-  estimatedAttempts: number;
-  unmeteredAttempts: number;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadInputTokens: number;
-  cacheCreationInputTokens: number;
-  reasoningOutputTokens: number;
-  totalTokens: number;
-  estimatedCostUsd?: number;
-  pricedAttempts: number;
-  unpricedAttempts: number;
-}
-
-export interface UsagePartition {
-  legacyUnclassifiedRequests?: number;
-  comboOverlap: boolean;
-  date: string;
-  dayStart: number;
-  surface: UsagePartitionSurface;
-  oldestTimestamp: number | null;
-  totals: UsageSummaryTotals;
-  apps: Map<string, UsageSummaryTotals>;
-  models: Map<string, UsageModelAccumulator>;
-  providers?: Map<string, UsageModelAccumulator>;
-  accounts: Map<string, UsageAccountAccumulator>;
-  modelOverlaps: Map<string, UsageModelOverlap>;
-}
-
-export interface UsageDayAccumulator {
-  totals: UsageSummaryTotals;
-  models: Map<string, UsageModelAccumulator>;
-  modelOverlaps: UsageModelOverlap[];
-}
-
-export interface NormalizedUsageFilter {
-  provider: string | null;
-  model: string | null;
-  apiKeyId: string | null;
-  sourceFilter?: UsageSourceFilter;
-  configuredApiKeyIds?: readonly string[];
-  configuredApiKeyIdSet?: ReadonlySet<string>;
-}
-
-/** JSON-safe numeric accounting state. Only row-unique accumulators may export. */
-export interface UsageSummarySnapshot {
-  version: 1;
-  filter: NormalizedUsageFilter | null;
-  window?: UsageTimeWindow;
-  snapshotWindow: { start: number | null; end: number | null };
-  nextOrdinal: number;
-  comboOverlap: boolean;
-  partitions: UsagePartitionSnapshot[];
-}
-export interface UsagePartitionSnapshot extends Omit<UsagePartition, "apps" | "models" | "providers" | "accounts" | "modelOverlaps"> {
-  /** Absent in older v1 rollups, whose app attribution was not retained. */
-  apps?: [string, UsageSummaryTotals][];
-  models: [string, Omit<UsageModelAccumulator, "requestFacts">][];
-  providers: [string, Omit<UsageModelAccumulator, "requestFacts">][];
-  accounts: [string, Omit<UsageAccountAccumulator, "requestIds">][];
-  modelOverlaps: UsageModelOverlap[];
-}
+export type { NormalizedUsageFilter, UsageSummarySnapshot };
 
 export function encodeUsagePartition(partition: UsagePartition): UsagePartitionSnapshot {
   return structuredClone({
@@ -160,7 +47,7 @@ function object(value: unknown, required: Record<string, Validator>, optional: R
 }
 const numeric = (keys: string): Record<string, Validator> => Object.fromEntries(keys.split(" ").map(key => [key, number]));
 const totalsRequired = numeric("requests attemptCount measuredRequests reportedRequests unreportedRequests unsupportedRequests estimatedRequests inputTokens outputTokens cachedInputTokens cacheReadInputTokens cacheCreationInputTokens reasoningOutputTokens totalTokens coverageRatio estimatedCostUsd pricedRequests unpricedRequests unmeteredRequests");
-const totalsOptional = numeric("sends settledSends unresolvedSends spendRequests cacheObservedInputTokens cacheObservedRequests cacheSynthesizedRequests cacheUnknownRequests throughputOutputTokens throughputDurationMs throughputSamples throughputTokensPerSec");
+const totalsOptional = numeric("sends settledSends unresolvedSends spendRequests cacheObservedInputTokens cacheObservedRequests cacheSynthesizedRequests cacheUnknownRequests nonReadInputTokens nonReadInputRequests breakdownRequests durationMs durationSamples throughputOutputTokens throughputDurationMs throughputSamples throughputTokensPerSec");
 const requestCounts = (value: unknown) => object(value, numeric("requests measuredRequests reportedRequests estimatedRequests pricedRequests unpricedRequests"));
 const model = (value: unknown) => object(value, {
   provider: text, model: text, cacheObserved: value => typeof value === "boolean", requestCounts,

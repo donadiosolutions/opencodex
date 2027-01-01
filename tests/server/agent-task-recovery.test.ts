@@ -1981,7 +1981,6 @@ describe("mid-thread encrypted agent task recovery (#4089)", () => {
       resetAgentTaskRecoveryState();
     }
 
-    // Before the gate change the mid-thread body carried no `recovery_reason` key at all.
     expect(errors[0]).toMatchObject({
       code: "unreadable_encrypted_agent_task",
       recovery_reason: "recovery_invalid_output",
@@ -2245,7 +2244,6 @@ describe("FINAL_ANSWER encrypted task recovery", () => {
     expect(await recoverEncryptedAgentTaskWithResult(req, input("r", "s\0t"), {}, routedConfig()))
       .toEqual({ recovered: true });
     expect(fetches).toBe(1);
-    // A different split of the same concatenation is a different envelope, not a cache hit.
     expect(restoreCachedEncryptedAgentTasks(req, input("r\0s", "t"), routedConfig())).toBe(0);
     // The envelope the cache was actually filled from still replays, so the line above is not
     // passing because nothing was cached at all.
@@ -2448,7 +2446,6 @@ describe("agent task recovery transient retry (#3661)", () => {
     const started = Date.now();
     expect(await recoverEncryptedAgentTaskWithResult(req(), encryptedInput(), { retries: 2, timeoutMs: 5_000 }, routedConfig()))
       .toEqual({ recovered: false, reason: "recovery_http_rejected" });
-    // Before the fix the 30 s instruction was clamped to the 2 s backoff cap and resent.
     expect(fetches).toBe(1);
     expect(Date.now() - started).toBeLessThan(1_000);
   });

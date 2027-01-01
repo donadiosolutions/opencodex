@@ -73,7 +73,6 @@ export type EagerRelayHooks = {
   disposeInspection?: () => void;
   /** True once inspection has reported a protocol terminal (inspector.reported). */
   sawTerminal: () => boolean;
-  /** Record a synthetic terminal (caller decides incomplete vs failed-502). */
   onSynthetic: (kind: "incomplete" | "failed", reason?: "upstream_error") => void;
   /** Client cancelled and NO terminal arrived within the drain bounds. */
   onClientCancel: () => void;
@@ -102,7 +101,6 @@ export type EagerRelayOptions = {
   redactForwardedEvidence?: (block: string) => string;
   /** Receives the exact payload of every synthesized bare-verdict tail (see relaySseWithFailedTail). */
   onSyntheticTail?: (payload: string, verdict?: BareUpstreamError) => void;
-  /** Injectable clock for tests. */
   now?: () => number;
 };
 
@@ -169,7 +167,6 @@ export function relaySseEagerBounded(
   const rewriteBudget = opts?.rewriteBudget;
   let frameBuffer = "";
   let frameBufferBytes = 0;
-  /** Set when the rewrite itself (or its budget) failed, as opposed to the terminal boundary. */
   let rewriteFault = false;
   // A block whose delimiter ended in CR at the end of the buffer may still receive its LF in the
   // next fragment. Like the tee relay's pull stage, consume that late LF instead of treating it as
@@ -263,7 +260,6 @@ export function relaySseEagerBounded(
    */
   const flushRewriteTail = (): Uint8Array => {
     if (!activeRewrite) return new Uint8Array(0);
-    // Decoder-flushed bytes logically follow everything already decoded.
     let tail = frameBuffer + rewriteDecoder!.decode();
     if (terminalBoundary.terminalSeen()) {
       tail = "";
@@ -352,14 +348,9 @@ export function relaySseEagerBounded(
     let deliveryFallbackSent = false;
     let priorRewriteFailure = false;
     let priorRewriteError: unknown;
-    // reader.read() is not intrinsically tied to the upstream AbortController
-    // (a fetch body usually rejects on abort, but that coupling is the fetch
-    // implementation's, not the stream's), so abort must break a parked read on
-    // a silent upstream. Cancelling the reader does that: the pending read
-    // settles and the loop observes the abort. This is deliberately NOT a
-    // shared `Promise.race([reader.read(), aborted])` companion — racing every
-    // read against one never-settled promise retains a reaction per chunk, and
-    // that is the exact retention class relay.ts avoids at its own drain.
+    // reader.read() is not intrinsically tied to the upstream AbortController (a fetch body usually
+    // rejects on abort, but that coupling is the fetch implementation's, not the stream's), so abort
+    // must break a parked read on a silent upstream.
     const wakeParkedRead = () => { reader.cancel(upstream.signal.reason).catch(() => {}); };
     if (upstream.signal.aborted) wakeParkedRead();
     else upstream.signal.addEventListener("abort", wakeParkedRead, { once: true });
@@ -621,9 +612,6 @@ export function relaySseEagerBounded(
       void producer();
     },
     pull() {
-      // The client consumed from the queue; approximate accounting: reset on
-      // pull below cap. desiredSize reflects internal queue in chunks, not
-      // bytes, so we track bytes ourselves and drain optimistically.
       queuedBytes = 0;
       wakeUp();
     },
@@ -642,7 +630,6 @@ function joinUint8Arrays(first: Uint8Array, second: Uint8Array): Uint8Array {
   return joined;
 }
 
-/** One allocation for a chunk's boundary output; joining pairwise would recopy it per block. */
 function joinAllUint8Arrays(parts: readonly Uint8Array[]): Uint8Array {
   if (parts.length === 1) return parts[0]!;
   let total = 0;

@@ -551,7 +551,6 @@ export function agentTaskRecoveryReplayScope(
 }
 
 interface AdmittedRecovery {
-  /** Set when the request's own recovery admitted the task. */
   requestRecovery?: RequestTaskRecovery;
   envelope: AgentEnvelope;
   admission: RecoveryAdmission;
@@ -1211,7 +1210,6 @@ export async function recoverEncryptedAgentTask(
   return (await recoverEncryptedAgentTaskForDelivery(req, input, options, config, context)).recovered;
 }
 
-/** Returns only bounded, caller-local diagnostics; no native error or payload content. */
 export async function recoverEncryptedAgentTaskWithResult(
   req: Request,
   input: unknown,
@@ -1253,7 +1251,6 @@ export async function recoverEncryptedAgentTaskForDelivery(
     abortSignal,
   );
   const state = handle && REQUEST_RECOVERIES.get(handle);
-  // Checked before the request's one recovery is started, not only while waiting for it.
   if (context.abortSignal?.aborted) return { recovered: false, reason: "caller_cancelled" };
   if (state) state.recovery ??= { task: cacheKey, flight: startRequestRecovery(resolve) };
   if (state?.recovery && state.recovery.task !== cacheKey) return { recovered: false, reason: "recovery_unavailable" };

@@ -120,7 +120,7 @@ export type CostResult =
   | { kind: "partial"; subtotalUsd: number; unpricedAttempts: number }
   | { kind: "unavailable"; reason: MetricUnavailableReason };
 
-export type MetricSource = Pick<RequestLogEntry, "provider" | "model" | "durationMs" | "firstOutputMs" | "genStartMs" | "lastOutputMs" | "protocolTrace" | "usageStatus" | "usage" | "totalTokens" | "requestedServiceTier" | "configuredServiceTier" | "responseServiceTier" | "tierOutcome" | "routeDecision" | "cacheProvenance" | "droppedAttempts"> & Pick<PersistedUsageAttempt, "merged"> & {
+export type MetricSource = Pick<RequestLogEntry, "provider" | "model" | "durationMs" | "firstOutputMs" | "genStartMs" | "lastOutputMs" | "protocolTrace" | "usageStatus" | "usage" | "totalTokens" | "requestedServiceTier" | "configuredServiceTier" | "responseServiceTier" | "tierOutcome" | "routeDecision" | "cacheProvenance" | "droppedAttempts" | "priceReferenceSnapshot"> & Pick<PersistedUsageAttempt, "merged"> & {
   /** Request time; selects dated tier prices such as the Ultrafast schedule. */
   timestamp?: number;
   attempts?: readonly PersistedUsageAttempt[];
@@ -139,36 +139,10 @@ export function tokPerSecondResult(entry: Pick<MetricSource, "durationMs" | "usa
   return { kind: "value", value, estimated: entry.usageStatus === "estimated" || entry.usage.estimated === true };
 }
 
-/**
- * Shortest post-TTFT window that can carry a decode-rate estimate (#4038).
- *
- * Below one second the window is dominated by things that are not decoding: TTFT jitter, the
- * proxy's own buffering, and the granularity of the timestamps themselves. A 240-token response
- * whose first token arrived 50 ms before the last one is not a 4800 tok/s model, and printing
- * that number is worse than printing nothing — which is precisely why the earlier attempt at
- * this metric (#4040) was closed as an unreliable estimate.
- */
 export const MIN_DECODE_WINDOW_MS = 1_000;
 
-/**
- * Estimated DECODE throughput: output tokens over the measured output window (#4038): the generation window when
- * recorded, otherwise the window after the first token.
- *
- * Strictly additive. `tokensPerSecond` and `tokPerSecondResult` are untouched, rows only gain the
- * optional window pair, and the end-to-end rate beside it keeps meaning exactly what it
- * has always meant — it is documented as end-to-end, so this is a missing metric rather than a
- * miscalculated one.
- *
- * Always `estimated: true`. The proxy's TTFT is when the FIRST BYTE reached the proxy, which is
- * not the provider's own generation start, so this can never be more than an estimate no matter
- * how long the window is. Saying so in the payload is the honest half of the answer to #4040;
- * MIN_DECODE_WINDOW_MS is the other half.
- *
- * When the row carries the generation window (`genStartMs` / `lastOutputMs`, #6309) that window is
- * used instead. `firstOutputMs` is the first VISIBLE delta, so on a reasoning model the post-TTFT
- * window leaves out the reasoning phase while `outputTokens` still counts its tokens; the
- * generation window spans both and stops at the last delta rather than at stream close.
- */
+// Estimated DECODE throughput: output tokens over the measured output window: the generation window
+// when recorded, otherwise the window after the first token.
 export function decodeTokPerSecondResult(
   entry: Pick<MetricSource, "durationMs" | "firstOutputMs" | "genStartMs" | "lastOutputMs" | "protocolTrace" | "usageStatus" | "usage">,
 ): DecodeTokPerSecondResult {
@@ -253,12 +227,22 @@ export function costResult(entry: MetricSource): CostResult {
   const attempts = entry.attempts?.map(attempt => ({
     ...attempt,
     ...usageModelPriceOptions(entry, attempt),
+    allowUserPriceReferences: false,
     cacheProvenance: attempt.cacheProvenance ?? entry.cacheProvenance,
   }));
   // Dropped attempts have no price of their own, and one such attempt makes the whole list unpriced.
   const estimate = entry.droppedAttempts?.length || entry.merged ? null : attempts?.length
     ? estimateComboCost(attempts, undefined, tier)
-    : estimateRequestCost({ provider: entry.provider, model: entry.model, usage: entry.usage, usageStatus: entry.usageStatus, serviceTier: tier, ...usageModelPriceOptions(entry, entry) });
+    : estimateRequestCost({
+      provider: entry.provider,
+      model: entry.model,
+      usage: entry.usage,
+      usageStatus: entry.usageStatus,
+      serviceTier: tier,
+      allowUserPriceReferences: false,
+      ...(entry.priceReferenceSnapshot ? { priceReferenceSnapshot: entry.priceReferenceSnapshot } : {}),
+      ...usageModelPriceOptions(entry, entry),
+    });
   if (!estimate) {
     // Keep the shared request-total contract. Native Gemini credential replays can show a
     // separate subtotal from the attempts for which we do have a price.
@@ -302,7 +286,6 @@ export function costResult(entry: MetricSource): CostResult {
     .filter((price): price is MatchedPrice => price !== undefined);
   const priceSources = tokenPrices.map(price => price.source);
   const estimateReasons = [
-    // The row's own usage reading still qualifies a credit charge: the credits came from it.
     entry.usageStatus === "estimated" || entry.usage?.estimated ? "usage_estimated" as const : undefined,
     cacheDetailMissing ? "cache_detail_missing" as const : undefined,
     priceSources.includes("expected") ? "expected_price_overlay" as const : undefined,
@@ -318,15 +301,7 @@ export function costResult(entry: MetricSource): CostResult {
   return { kind: "value", estimate, estimateReasons };
 }
 
-/**
- * `/api/logs` row projection.
- *
- * `includeDecodeRate` exists because `/api/request-history` shares this DTO but not its
- * contract (#4038). The value would be meaningful there — `firstOutputMs` does survive into a
- * persisted-usage row — so this is a scope decision, not a correctness one: the decode rate is
- * a Logs-page metric, and widening a separate endpoint's response shape is not this change's
- * business. Flipping it on later is one argument.
- */
+/** `/api/logs` row projection. */
 
 /**
  * Whether this proxy could have sent the row again, derived at READ time from the stage and
@@ -374,7 +349,6 @@ export function requestLogDto(
           ...resendVerdict(attempt),
           displayMetrics: {
             tokPerSecond: tokPerSecondResult({ ...attempt, durationMs: attempt.durationMs + (attempt.merged?.durationMs ?? 0) }),
-            // Each attempt measures its own attempt-relative TTFT.
             ...(includeDecodeRate ? { decodeTokPerSecond: decodeTokPerSecondResult(attempt.merged ? { ...attempt, usage: undefined } : attempt) } : {}),
             // Attempts carry no time of their own; dated tier prices follow the request's.
             // An attempt without its own tier record gets the tier the request total gives it (estimateComboCost):
@@ -398,7 +372,6 @@ export async function fetchAllModels(
   options: {
     /** Filled with each provider's content revision as of the moment its rows were chosen. */
     providerContentRevisions?: Map<string, string>;
-    /** The response renders visibility from this detached state. */
     publishProjection?: (projection: OcxConfig) => void;
     allowSuperseded?: boolean;
     /** Optional owner fence for callers whose discovery may outlive their publication turn. */

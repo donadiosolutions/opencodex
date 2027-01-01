@@ -22,9 +22,9 @@ max input 922,000이며 `*-pro` virtual id는 공개 상태에 유지되고 wire
 
 ### 프로바이더 개요의 풀 용량
 
-Codex 로그인을 Pool 모드로 사용하면 Providers 개요에는 임의의 한 계정이 아니라 풀 전체의
-사용 용량 추정치가 표시됩니다. 같은 행에는 현재 유효 계정의 원본 quota 사용률도 표시되므로,
-풀 추정치와 다음 요청에서 사용할 계정의 상태를 구분할 수 있습니다.
+Codex 로그인을 Pool 모드로 사용하면 Providers 개요에서 풀 전체에 남은 용량을 백분율로 확인할 수 있습니다.
+이 값은 계정별로 설정한 가중치를 적용한 추정치입니다. 같은 행에는 다음 요청을 처리할 계정의
+남은 할당량도 표시됩니다.
 
 리셋 정보가 있으면 다음 리셋 시각과 그때 회복되는 풀 용량을 표시합니다. **불완전한 범위**는
 요금제나 quota를 알 수 없거나, 측정값이 오래되었거나, 계정이 일시 중지되었거나 재인증이 필요한
@@ -134,6 +134,19 @@ ocx logout <provider>
 | `devin` | `devin` | `https://server.codeium.com` | 실험적인 비공식 Cognition/Devin 브리지. 로그인은 먼저 설치된 Devin CLI가 이미 보유한 자격을 가져옵니다(`devin auth login`이 `devin-session-token`을 자기 `credentials.toml`에 씁니다). 없으면 Auth0 브라우저 사인인을 열어 붙여넣은 토큰을 `RegisterUser`로 장기 API 키에 교환합니다. `ocx login devin-cli`는 deprecated alias로 계속 동작합니다. 모델 목록은 `GetCascadeModelConfigs`로 계정마다 조회하며, 스트리밍은 Connect-RPC 위에서 `runTurn` 경로만 씁니다. 대시보드 프리셋에는 기본으로 없으니 직접 추가하세요. |
 | `dsh-account` | `dsh-account` | `https://api.deepseek.com/anthropic` | 설치 및 로그인된 DeepSeek Harness (DSH) Desktop 계정을 재사용하는 실험적 자격 임포트 우선 계정 프로바이더입니다. 명시적 임포트 시 `~/.dsh/.credentials.yaml`에서 엄격히 읽기 전용으로 자격을 읽습니다. DeepSeek API 키 요금 청구와 완전히 독립적입니다. |
 | `github-copilot` | `openai-chat` | `https://api.githubcopilot.com` | 실험적. GitHub 디바이스 플로우 + `copilot_internal` 교환(VS Code OAuth 클라이언트). 활성 Copilot 구독 필요; 공식 서드파티 API가 아닙니다. |
+
+
+### 데이터 레지던시 GitHub Enterprise Cloud의 GitHub Copilot
+
+기본 `github.com` 로그인 흐름은 그대로입니다. `octocorp.ghe.com` 같은 데이터 레지던시 테넌트는 로그인 전에 `github-copilot` 제공자에 스킴 없는 호스트 이름을 설정하세요.
+
+```sh
+ocx provider add github-copilot --github-copilot-host octocorp.ghe.com
+ocx provider edit github-copilot --github-copilot-host octocorp.ghe.com
+ocx login github-copilot
+```
+
+허용되는 값은 `github.com`, 생략, 또는 단일 라벨 `<tenant>.ghe.com`뿐입니다. GitHub Enterprise Server와 임의 호스트는 거부됩니다. 로그인과 토큰 갱신은 `https://<tenant>.ghe.com`, 계정과 토큰 교환은 `https://api.<tenant>.ghe.com`, 모델 검색과 추론은 해당 테넌트의 `copilot-api.<tenant>.ghe.com` 또는 `copilot-proxy.<tenant>.ghe.com`만 사용합니다. 테넌트 밖의 엔드포인트는 공개 Copilot 호스트로 대체되지 않고 거부되며, 저장된 각 자격 증명은 발급 당시의 호스트를 유지합니다. `--github-copilot-host -`로 설정을 지울 수 있습니다.
 
 Google Antigravity 계정·제공자 할당량 확인은 모델 목록 폴백을 포함해 고정된 Google 회계 엔드포인트를 사용합니다. 해당 목적지의 투명 Fake-IP DNS를 지원하며 TLS 검증, 리다이렉트 거부, 사설 주소 검사는 유지합니다. 사용자 지정 base URL은 모델 요청에만 적용되며 할당량 목적지는 바꾸지 않습니다. `NO_PROXY`는 기존 직접 연결 정책을 유지합니다.
 
@@ -448,9 +461,10 @@ provider 전체 parallel tool call이나 OpenAI `reasoning_effort`를 광고하�
 ### A6API 크레딧 쿼터
 
 `openai-chat`, `authMode: "key"`, 공식 `https://api.a6api.com` 또는
-`https://api.a6api.com/v1` 주소를 사용하는 사용자 지정 프로바이더는 대시보드와
-`ocx account refresh <provider>`에서 A6API 크레딧 사용량을 표시합니다. 프로바이더 이름은 자유롭게 정할 수
-있습니다. 계정의 hard credit limit을 기준으로 토큰 단위를 USD로 환산해 사용률과 남은 크레딧을 표시하며, 토큰 만료는 충전을 뜻하지 않으므로 쿼터
+`https://api.a6api.com/v1` 주소를 사용하는 사용자 지정 프로바이더를 설정하면 대시보드와
+`ocx account refresh <provider>`에서 A6API 크레딧 정보를 확인할 수 있습니다. 프로바이더 이름은 자유롭게 정할 수
+있습니다. 계정의 hard credit limit을 기준으로 토큰 단위를 USD로 환산합니다. 대시보드에는 남은 크레딧의
+금액과 비율이 표시됩니다. 토큰 만료는 충전을 뜻하지 않으므로 쿼터
 리셋으로 표시하지 않습니다. 활성 키만 공식 호스트로 전송하고 리디렉션을 거부하며, 음수이거나 서로 일치하지
 않는 결제 합계에는 보고서를 만들지 않습니다.
 

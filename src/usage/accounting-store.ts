@@ -193,7 +193,7 @@ async function readUsageAccountingInner(options: { now?: number; filter?: UsageS
   const inputFilter = options.filter ?? {};
   const filter = { ...inputFilter, ...(inputFilter.sourceFilter?.device.kind === "key"
     ? { apiKeyId: inputFilter.sourceFilter.device.id } : {}) };
-  const key = JSON.stringify([accountingFilterKey(filter), filter.sourceFilter, filter.configuredApiKeyIds, options.window, userCostOverlayVersion(), Math.floor(now / 60_000)]);
+  const key = JSON.stringify([accountingFilterKey(filter), filter.classifierStage, filter.sourceFilter, filter.configuredApiKeyIds, options.window, userCostOverlayVersion(), Math.floor(now / 60_000)]);
   const cached = reports.get(key);
   if (cached) return { ...cached, update: "unchanged" };
   let compactedBefore: number | undefined;
@@ -213,6 +213,11 @@ async function readUsageAccountingInner(options: { now?: number; filter?: UsageS
     compactedBefore = Math.max(compactedBefore ?? 0, record.compactedBefore);
     timeZone = record.timeZone;
     if (options.window && options.window.since >= record.compactedBefore) continue;
+    // Rollups do not record classifier stages, so compacted days cannot answer a stage filter.
+    if (filter.classifierStage !== undefined) {
+      usageSourceIncomplete = true;
+      continue;
+    }
     const source = filter.sourceFilter;
     let partitions = record.snapshot.partitions;
     if (source) {

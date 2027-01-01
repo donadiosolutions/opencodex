@@ -7,6 +7,7 @@ import {
   type RequestLogContext, type RequestLogEntry,
 } from "../../src/server/request-log";
 import { captureUpstreamError } from "../../src/server/request-log-payload";
+import { httpStatusFromTerminalError } from "../../src/lib/errors";
 import { recordLocalFailureDetail, recordUpstreamValidationDetail } from "../../src/server/request-log-failure-detail";
 import {
   appendUsageEntry, readUsageEntries, resetUsageReadCacheForTests, usageLogPath, type PersistedUsageEntry,
@@ -29,6 +30,34 @@ const UPSTREAM_TEXT = {
   upstreamErrorType: "invalid_request_error",
   upstreamRequestId: PROVIDER_KEY,
 };
+
+test.each(["upstream_response_refused", "upstream_reset_replay_refused"])("httpStatusFromTerminalError retains replay-refusal status for %s", code => {
+  expect(httpStatusFromTerminalError({ type: "upstream_error", code })).toBe(429);
+  expect(httpStatusFromTerminalError({ type: "server_error", code, message: "cyber policy" })).toBe(429);
+});
+
+test("successful entry persists terminal metadata for restart diagnostics", () => {
+  const previous = process.env.OPENCODEX_HOME;
+  const home = mkdtempSync(join(tmpdir(), "ocx-usage-fail-"));
+  process.env.OPENCODEX_HOME = home;
+  try {
+    addRequestLog({
+      requestId: "ocx-test-200", timestamp: Date.now(), model: "gpt-test", provider: "openai", status: 200,
+      durationMs: 1234, usageStatus: "reported", terminalStatus: "completed", closeReason: "terminal",
+      usage: { inputTokens: 10, outputTokens: 2 },
+    });
+    const row = JSON.parse(readFileSync(usageLogPath(), "utf-8").trim().split("\n").at(-1)!) as Record<string, unknown>;
+    expect(row.status).toBe(200);
+    expect(row.errorCode).toBeUndefined();
+    expect(row.terminalStatus).toBe("completed");
+    expect(row.closeReason).toBe("terminal");
+    expect(row.upstreamError).toBeUndefined();
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODEX_HOME;
+    else process.env.OPENCODEX_HOME = previous;
+    removeTreeWithRetry(home);
+  }
+});
 
 test("guards malformed upstream text and does not overwrite the first reason", () => {
   const logCtx: RequestLogContext = { model: "test", provider: "mock" };
@@ -104,7 +133,6 @@ describe("errorDetailFor", () => {
     expect(errorDetailFor({ status: 503, errorCode: "server_busy" })).toEqual({ errorCode: "server_busy" });
     expect(errorDetailFor({ status: 200, upstreamError: "rate limit" })).toEqual({});
     expect(errorDetailFor({ status: 200, terminalStatus: "incomplete", upstreamError: "Output reached the requested token limit" })).toEqual({});
-    // A client close is not an upstream condition, whatever text the context captured.
     expect(errorDetailFor({ status: 499, upstreamError: "client closed request" })).toEqual({});
     expect(errorDetailFor({ status: 502, errorCode: "client_closed_request", upstreamError: "x" })).toEqual({ errorCode: "client_closed_request" });
   });
@@ -112,7 +140,6 @@ describe("errorDetailFor", () => {
   test("a recorded condition is kept only when it is a known member", () => {
     expect(errorDetailFor({ status: 429, upstreamCondition: "billing_exhausted", upstreamError: "rate limit" }).upstreamCondition).toBe("billing_exhausted");
     expect(errorDetailFor({ status: 429, upstreamCondition: PROVIDER_KEY }).upstreamCondition).toBeUndefined();
-    // A recorded condition follows the derivation rules: none on a success or a client close.
     expect(errorDetailFor({ status: 200, upstreamCondition: "rate_limited" }).upstreamCondition).toBeUndefined();
     expect(errorDetailFor({ status: 499, upstreamCondition: "rate_limited" }).upstreamCondition).toBeUndefined();
     expect(errorDetailFor({ status: 429, upstreamCondition: "constructor", upstreamError: "x" }).upstreamCondition).toBe("rate_limited");

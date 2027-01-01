@@ -12,15 +12,6 @@ import { enrichOpenCodeZenUpstreamMessage } from "../../providers/opencode-zen-r
 import { stampMetaMusePlanRefusal } from "../../providers/meta-muse-plan-refusal";
 import { isCyberPolicyCode, CYBER_POLICY_FALLBACK_MESSAGE } from "../../lib/errors";
 import type { RequestFailureCause } from "../../usage/telemetry-contract";
-import { clientFacingModelText } from "../../lib/error-destination";
-import { isXaiResponsesDestination } from "../../providers/xai-transport";
-import { projectLocalModelRefusalLog } from "../request-log-failure-detail";
-import type { TranslatorBudget } from "../../lib/translator-budget";
-import type { OcxProviderConfig } from "../../types";
-import type { ResponsesRequestContext } from "./core-options";
-import { jsonContextOverflowResponse, providerContextOverflowExit, streamingContextOverflowResponse } from "./context-overflow";
-import { carryReplayRefusal } from "../../lib/upstream-retry";
-import { rewriteUpstreamPolicyRefusal } from "./policy-refusal";
 import { isCanonicalOpenRouterTarget } from "../../providers/openrouter-routing";
 import { getRoutingCached } from "../../codex/model-cache";
 
@@ -34,7 +25,6 @@ export function openRouterFreeEndpointUnavailable(status: number, text: string, 
   return /^no endpoints found for\b/i.test(normalized.message ?? "");
 }
 
-/** The provider facts the Zen enrichment reads; a name or endpoint alone is not enough. */
 export interface AdapterFailureProviderFacts {
   providerName: string;
   provider: {
@@ -86,38 +76,4 @@ export function formatAdapterUpstreamFailure(input: AdapterFailureMessageInput):
       },
     ));
   return { normalized, message };
-}
-
-/** Project overflow and xAI policy refusals after the caller records the upstream error. */
-export function projectAdapterUpstreamRefusal(
-  upstreamResponse: Response,
-  errorText: string,
-  { route, clientRequestedStream, translatorBudget }: {
-    route: { provider: OcxProviderConfig };
-    clientRequestedStream: boolean;
-    translatorBudget: TranslatorBudget;
-  },
-  { options, logCtx }: Pick<ResponsesRequestContext, "options" | "logCtx">,
-): Response | null {
-  const status = upstreamResponse.status;
-  if (status === 413) {
-    if (options.clientModelLabel) projectLocalModelRefusalLog(logCtx, options.clientModelLabel);
-    return carryReplayRefusal(upstreamResponse, clientRequestedStream
-      ? streamingContextOverflowResponse(clientFacingModelText(options.clientModelLabel), translatorBudget)
-      : jsonContextOverflowResponse());
-  }
-  const providerOverflow = providerContextOverflowExit(status, errorText, clientRequestedStream,
-    clientFacingModelText(options.clientModelLabel), translatorBudget);
-  if (providerOverflow) {
-    options.onCompactionRecoveryAdapterEvent?.(providerOverflow.event);
-    return carryReplayRefusal(upstreamResponse, providerOverflow.response);
-  }
-  return rewriteUpstreamPolicyRefusal({
-    status, errorText, stream: clientRequestedStream,
-    modelId: clientFacingModelText(options.clientModelLabel),
-    // Both xAI hosts also serve the Chat wire.
-    destinationIsXai: isXaiResponsesDestination(route.provider),
-    translatorBudget,
-    turnAdmissionLease: options.turnAdmissionLease,
-  });
 }

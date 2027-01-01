@@ -40,6 +40,9 @@ export type ReplacePublisher =
 
 /** Called immediately before every rename attempt, including each Windows retry. */
 export interface RenameValidationHooks { validateBeforeRename?: (destination: string) => void }
+export interface AsyncRenameHooks extends RenameValidationHooks {
+  afterRename?: (destination: string) => void;
+}
 
 /** The Windows error codes this module treats as a momentary hold. */
 export type ReplaceRetryCode = "EBUSY" | "EPERM" | "EACCES";
@@ -74,11 +77,6 @@ function bump(
   counters.set(key, current);
 }
 
-/**
- * Process-lifetime snapshot, keyed `publisher:CODE`. These reset on restart,
- * which is fine: the question they answer is "does this ever fire at all", not
- * "how often per hour".
- */
 export function readWindowsReplaceRetryCounters(): Record<string, ReplaceRetryCounts> {
   const out: Record<string, ReplaceRetryCounts> = {};
   for (const [key, counts] of counters) out[key] = { ...counts };
@@ -110,7 +108,6 @@ export function transientWindowsReplaceCode(
   return code === "EBUSY" || code === "EPERM" || code === "EACCES" ? code : null;
 }
 
-/** One filesystem operation plus its retry observers, carried as members (not free callbacks). */
 export interface WindowsFileOperationStep<T> {
   run: () => T;
   onRetry?: (code: ReplaceRetryCode, exhausted: boolean) => void;
@@ -158,13 +155,12 @@ export async function renameAtomicFileAsync(
   source: string,
   destination: string,
   publisher: ReplacePublisher = "config",
-  hooks: RenameValidationHooks = {},
+  hooks: AsyncRenameHooks = {},
 ): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     hooks.validateBeforeRename?.(destination);
     try {
       renameSync(source, destination);
-      return;
     } catch (error) {
       const code = transientWindowsReplaceCode(process.platform, error);
       if (!code) throw error;
@@ -174,6 +170,9 @@ export async function renameAtomicFileAsync(
       }
       bump(publisher, code, "retried");
       await Bun.sleep(25 * (attempt + 1));
+      continue;
     }
+    hooks.afterRename?.(destination);
+    return;
   }
 }

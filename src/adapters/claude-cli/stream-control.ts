@@ -169,13 +169,7 @@ export interface InboundControlOptions {
   allowedToolNames?: ReadonlySet<string>;
 }
 
-/**
- * Handle a CLI-to-host `control_request` fail-closed (GOAT2 `inner_control.rs`, R18-R23, R41).
- *
- * Built-in tools and undeclared MCP tools are always denied so tool execution ownership never
- * leaks into the nested Claude CLI. Only exact isolated capture-MCP names may pass during an
- * active tool-bridge turn (and the capture server itself never executes a tool).
- */
+/** Handle a CLI-to-host `control_request` fail-closed (GOAT2 `inner_control.rs`, R18-R23, R41). */
 export function handleInboundControlRequest(
   requestId: string,
   request: Record<string, unknown>,
@@ -463,8 +457,9 @@ export function observeClaudeDiagnosticsFrame(
     const info = asRecord(message.rate_limit_info);
     if (info) {
       const status = asString(info.status);
-      const overageStatus = asString(info.overageStatus) ?? asString(info.overage_status);
-      if (status === "rejected" || overageStatus === "rejected") {
+      // Only `status === "rejected"` indicates a rate-limit rejection; `overageStatus: "rejected"`
+      // alongside `status: "allowed"` merely means paid overage is disabled on a healthy account.
+      if (status === "rejected") {
         state.rateLimitRejected = true;
         const primaryReset = parseEpochOrIsoMs(info.resetsAt ?? info.resets_at);
         const overageReset = parseEpochOrIsoMs(info.overageResetsAt ?? info.overage_resets_at);

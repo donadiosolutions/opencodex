@@ -7,11 +7,7 @@ import { createBoundedFetch } from "../bounded-fetch";
 
 type Feedback = { tone: "ok" | "err"; message: string } | null;
 
-/** Opt-in publication of entitled native Ultra Fast tiers, preserving routed metadata. */
-export default function UltraFastTierSetting({ apiBase, controller }: {
-  apiBase: string;
-  controller?: CodexAccountPoolController;
-}) {
+export default function UltraFastTierSetting({ apiBase, controller }: { apiBase: string; controller: CodexAccountPoolController }) {
   const t = useT();
   const [ids, setIds] = useState<string[] | null>(null);
   const [invalid, setInvalid] = useState(false);
@@ -60,6 +56,9 @@ export default function UltraFastTierSetting({ apiBase, controller }: {
     if (savingRef.current || !hydrated || loadError) return;
     const requested = !enabled;
     savingRef.current = true;
+    // A read that started before this change must not land after it and show the
+    // server's pre-save value; the next poll after the save is the fresh one.
+    ++loadGenerationRef.current;
     setSaving(true);
     setFeedback(null);
     // Optimistic, then reconciled with what the server actually stored.
@@ -150,7 +149,7 @@ export default function UltraFastTierSetting({ apiBase, controller }: {
           <span className="toggle-knob" />
         </button>
       </div>
-      {controller && <UltraFastAccounts ids={ids} invalid={invalid} disabled={controlsDisabled} controller={controller} onChange={value => { void saveIds(value); }} />}
+      <UltraFastAccounts ids={ids} invalid={invalid} disabled={controlsDisabled} controller={controller} onChange={value => { void saveIds(value); }} />
       {feedback && (
         <div
           className={`codex-ultrafast-feedback${feedback.tone === "err" ? " is-error" : ""}`}
